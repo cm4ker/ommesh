@@ -291,7 +291,7 @@ const SETTINGS: &[SettingDef] = &[
     s("wifi.pwd", CliGroup::Net, None, Some("cli.about.wifi.pwd.set"), Some("node.cli.password"), None, None, None),
     s("wifi.powersaving", CliGroup::Net, Some("cli.about.wifi.powersaving"), Some("cli.about.wifi.powersaving.set"), None, Some(WIFI_PS_VALS), None, None),
     s("wifi.status", CliGroup::Net, Some("cli.about.wifi.status"), None, None, None, None, None),
-    s("mqtt.status", CliGroup::Net, None, Some("cli.about.mqtt.status.set"), None, Some(ONOFF), None, None),
+    s("mqtt.status", CliGroup::Net, Some("cli.about.mqtt.status"), Some("cli.about.mqtt.status.set"), None, Some(ONOFF), None, None),
     s("mqtt.statuscfg", CliGroup::Net, Some("cli.about.mqtt.statuscfg"), None, None, None, None, None),
     s("mqtt.client_version", CliGroup::Net, Some("cli.about.mqtt.client_version"), None, None, None, None, None),
     s("mqtt.iata", CliGroup::Net, Some("cli.about.mqtt.iata"), Some("cli.about.mqtt.iata.set"), Some("node.cli.iata"), None, None, None),
@@ -299,7 +299,7 @@ const SETTINGS: &[SettingDef] = &[
     s("mqtt.email", CliGroup::Net, Some("cli.about.mqtt.email"), Some("cli.about.mqtt.email.set"), Some("node.cli.email"), None, None, None),
     s("mqtt.packets", CliGroup::Net, Some("cli.about.mqtt.packets"), Some("cli.about.mqtt.packets.set"), None, Some(ONOFF), None, None),
     s("mqtt.raw", CliGroup::Net, Some("cli.about.mqtt.raw"), Some("cli.about.mqtt.raw.set"), None, Some(ONOFF), None, None),
-    s("mqtt.tx", CliGroup::Net, Some("cli.about.mqtt.tx"), Some("cli.about.mqtt.tx.set"), Some("node.cli.value"), None, None, None),
+    s("mqtt.tx", CliGroup::Net, Some("cli.about.mqtt.tx"), Some("cli.about.mqtt.tx.set"), None, Some(ONOFF), None, None),
     s("mqtt.meshcoretel", CliGroup::Net, Some("cli.about.mqtt.meshcoretel"), Some("cli.about.mqtt.meshcoretel.set"), None, Some(ONOFF), None, None),
     s("mqtt.letsmesh-eu", CliGroup::Net, Some("cli.about.mqtt.letsmesh-eu"), Some("cli.about.mqtt.letsmesh-eu.set"), None, Some(ONOFF), None, None),
     s("mqtt.letsmesh-us", CliGroup::Net, Some("cli.about.mqtt.letsmesh-us"), Some("cli.about.mqtt.letsmesh-us.set"), None, Some(ONOFF), None, None),
@@ -424,6 +424,7 @@ const MCRS_NODE_EXTRA_SETTINGS: &[SettingDef] = &[
     s("flood.ttl", CliGroup::Repeat, Some("cli.about.flood.ttl"), Some("cli.about.flood.ttl.set"), Some("node.cli.floodTtl"), Some(OFF_ONLY), Some(1), None),
     s("room", CliGroup::Node, Some("cli.about.room"), Some("cli.about.room.set"), None, Some(ONOFF), Some(1), None),
     s("buzzer", CliGroup::Power, Some("cli.about.buzzer"), Some("cli.about.buzzer.set"), None, Some(ONOFF), Some(1), Some(CAP_BUZZER)),
+    s("wifi.enabled", CliGroup::Net, Some("cli.about.wifi.enabled.read"), Some("cli.about.wifi.enabled"), None, Some(ONOFF), Some(1), Some(CAP_WIFI)),
     s("mqtt.ommesh", CliGroup::Net, Some("cli.about.mqtt.ommesh"), Some("cli.about.mqtt.ommesh.set"), None, Some(ONOFF), Some(1), Some(CAP_MQTT)),
 ];
 
@@ -905,5 +906,29 @@ mod tests {
         assert_eq!(prepare_console_command("set guest.password secret"), "set guest.password secret");
         assert_eq!(prepare_console_command("get radio "), "get radio");
         assert_eq!(mask_sensitive_command("set wifi.pwd hunter2"), "set wifi.pwd ••••");
+
+        let mqtt_status = suggest("mqtt.status", CliTarget::Node, 12, None);
+        let status_labels: Vec<&str> = mqtt_status.chips.iter().map(|c| c.label.as_str()).collect();
+        assert!(status_labels.contains(&"get mqtt.status"));
+        assert!(status_labels.contains(&"set mqtt.status"));
+
+        let mqtt_tx = suggest("set mqtt.tx ", CliTarget::Node, 12, None);
+        let tx_labels: Vec<&str> = mqtt_tx.chips.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(tx_labels, vec!["on", "off"]);
+
+        let wifi_mcrs = CliContext {
+            mcrs: Some(McrsInfo {
+                version: 1,
+                board: 1,
+                role: 1,
+                counter: 170,
+                caps: CAP_WIFI | CAP_MQTT,
+                product_version: "0.9.0".into(),
+            }),
+            is_rs: false,
+        };
+        let wifi_en = suggest("set wifi.enabled ", CliTarget::Node, 12, Some(&wifi_mcrs));
+        let wifi_labels: Vec<&str> = wifi_en.chips.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(wifi_labels, vec!["on", "off"]);
     }
 }

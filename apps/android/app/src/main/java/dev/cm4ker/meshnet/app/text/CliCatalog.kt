@@ -169,13 +169,16 @@ object CliCatalog {
         Setting("wifi.pwd", CliGroup.NET, write = "Новый пароль сети.", arg = "пароль"),
         Setting("wifi.powersaving", CliGroup.NET, "Экономия Wi-Fi.", "none, min или max.", values = listOf("none", "min", "max")),
         Setting("wifi.status", CliGroup.NET, "Состояние Wi-Fi."),
-        Setting("mqtt.status", CliGroup.NET, write = "Включает или выключает MQTT.", values = ONOFF),
-        Setting("mqtt.statuscfg", CliGroup.NET, "Настройка MQTT."),
-        Setting("mqtt.iata", CliGroup.NET, "Код аэропорта для MQTT.", "Новый код аэропорта.", "код аэропорта, например OMS"),
+        Setting("mqtt.status", CliGroup.NET, "Состояние Wi-Fi, NTP и брокеров MQTT.", "Включает или выключает периодическую отправку статуса в MQTT (не выключает брокеры).", values = ONOFF),
+        Setting("mqtt.statuscfg", CliGroup.NET, "Шлёт ли узел периодический статус в MQTT."),
+        Setting("mqtt.client_version", CliGroup.NET, "Версия клиента MQTT."),
+        Setting("mqtt.iata", CliGroup.NET, "Код аэропорта для MQTT.", "Код региона в топиках; UNSET — отключить публикацию.", "код аэропорта, например OMS"),
         Setting("mqtt.owner", CliGroup.NET, "Ключ владельца в MQTT.", "Новый ключ владельца.", "открытый ключ владельца, 64 hex"),
         Setting("mqtt.email", CliGroup.NET, "Адрес для MQTT.", "Новый адрес.", "e-mail"),
         Setting("mqtt.packets", CliGroup.NET, "Шлёт ли узел пакеты в MQTT.", "Включает или выключает пакеты.", values = ONOFF),
-        Setting("mqtt.raw", CliGroup.NET, "Шлёт ли узел сырые пакеты в MQTT.", "Включает сырые пакеты.", values = ONOFF)
+        Setting("mqtt.raw", CliGroup.NET, "Шлёт ли узел сырые пакеты в MQTT.", "Включает или выключает сырые пакеты.", values = ONOFF),
+        Setting("mqtt.tx", CliGroup.NET, "Шлёт ли узел свои передачи в MQTT.", "Включает или выключает публикацию своих передач в MQTT.", values = ONOFF),
+        Setting("mqtt.meshcoretel", CliGroup.NET, "MQTT MeshCoreTel.", "Включает или выключает MQTT MeshCoreTel.", values = ONOFF)
     )
 
     private val NODE_PLAIN = listOf(
@@ -298,6 +301,7 @@ object CliCatalog {
         Setting("flood.ttl", CliGroup.REPEAT, "Срок жизни транзитных flood-пакетов в очереди передачи.", "Секунды до сброса устаревшего flood-пакета (5–60); 0 или off — выключено.", "0 (off) или 5–60 секунд", listOf("off")),
         Setting("room", CliGroup.NODE, "Включён ли встроенный Room Server.", "Включает или выключает режим комнаты.", values = ONOFF),
         Setting("buzzer", CliGroup.POWER, "Включён ли зуммер.", "Включает или выключает зуммер.", values = ONOFF),
+        Setting("wifi.enabled", CliGroup.NET, "Включён ли Wi-Fi на узле.", "Включает или выключает Wi-Fi на узле.", values = ONOFF),
         Setting("mqtt.ommesh", CliGroup.NET, "Шлёт ли узел статистику в MQTT nw.ommesh.ru.", "Включает или выключает MQTT nw.ommesh.ru.", values = ONOFF)
     )
 

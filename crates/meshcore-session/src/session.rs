@@ -29,7 +29,8 @@ use meshcore_protocol::{
     mcrs::{
         encode_send_peer_data_body, has_mcrs_cap, is_meshcore_rs_version, read_mcrs_info,
         read_peer_data_frame, read_peer_data_sent, McrsInfo, CAP_PEER_DATA, SUB_INFO,
-        SUB_PEER_DATA_WAITING, SUB_SEND_PEER_DATA, SUB_SYNC_PEER_DATA,
+        SUB_PEER_DATA_WAITING, SUB_SEND_PEER_DATA, SUB_SYNC_PEER_DATA, CAP_TX_QUEUE, SUB_TX_QUEUE, SUB_TX_QUEUE_SEND,
+        TX_QUEUE_WAITING, TX_QUEUE_SENT, TX_QUEUE_EXPIRED, TX_QUEUE_FAILED,
     },
     packet::{
         parse_raw_packet, PAYLOAD_TYPE_ADVERT, PAYLOAD_TYPE_GROUP_DATA, PAYLOAD_TYPE_GROUP_TEXT,
@@ -1237,6 +1238,7 @@ enum PendingOp {
     GetBattery,
     SendDirect { message_id: String, conversation: String, route_hex: Option<String> },
     SendChannel { message_id: String, conversation: String },
+    RadioQueueStatus { message_id: String, token: u32 },
     SendReaction {
         conversation: String,
         message_id: String,
@@ -1428,6 +1430,7 @@ enum TimerTarget {
     RemoteActivity { id: String },
     CliReplyTimeout { key: String, entry_id: String },
     MessageAck { conversation: String, message_id: String },
+    RadioQueuePoll { message_id: String, token: u32 },
     MessageRetry { conversation: String, message_id: String },
     ChannelSilence { conversation: String, message_id: String },
     ReactionSilence { conversation: String, message_id: String, emoji: String },
@@ -1500,6 +1503,15 @@ struct PendingReaction {
     stamp: u32,
     replaces: bool,
     at_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct RadioQueuedText {
+    conversation: String,
+    token: u32,
+    deadline: i64,
+    completion: Option<(PendingOp, Vec<Frame>)>,
+    early_ack: Option<(u32, u32)>,
 }
 
 // A radio confirmation contains only a short tag, not a contact or message ID.
@@ -1618,6 +1630,8 @@ pub struct MeshSession {
     claimed_heard: HashSet<String>,
     reaction_watch: HashMap<String, ReactionWatchEntry>,
     reaction_watch_order: VecDeque<String>,
+    radio_queued_text: HashMap<String, RadioQueuedText>,
+    radio_queue_sequence: u32,
     msg_ack_timers: HashMap<String, u64>,
     msg_retry_timers: HashMap<String, u64>,
     msg_silence_timers: HashMap<String, u64>,
@@ -1736,6 +1750,8 @@ impl MeshSession {
             claimed_heard: HashSet::new(),
             reaction_watch: HashMap::new(),
             reaction_watch_order: VecDeque::new(),
+            radio_queued_text: HashMap::new(),
+            radio_queue_sequence: 0,
             msg_ack_timers: HashMap::new(),
             msg_retry_timers: HashMap::new(),
             msg_silence_timers: HashMap::new(),
@@ -2172,6 +2188,7 @@ impl MeshSession {
         let mut out = Vec::new();
         self.drop_peer_data_queues("reconnecting", &mut out);
         self.cancel_all_timers(&mut out);
+        self.resolve_disconnected_radio_queue(&mut out);
         self.pending.clear();
         self.pending_binary.clear();
         self.remote_active = None;
@@ -2252,6 +2269,7 @@ impl MeshSession {
             .unwrap_or_else(|| "disconnected".into());
         self.drop_peer_data_queues(&drop_msg, &mut out);
         self.cancel_all_timers(&mut out);
+        self.resolve_disconnected_radio_queue(&mut out);
         self.pending.clear();
         self.pending_binary.clear();
         self.remote_active = None;
@@ -2623,6 +2641,21 @@ impl MeshSession {
                     out.push(SessionEffect::StateChanged);
                 }
             }
+            TimerTarget::RadioQueuePoll { message_id, token } => {
+                if let Some(wait) = self.radio_queued_text.get(&message_id) {
+                    if wait.token == token {
+                        if now_ms >= wait.deadline || self.client.is_none() {
+                            self.fail_radio_queue(&message_id, "Статус передачи неизвестен", &mut out);
+                        } else if let Some(client) = self.client.as_mut() {
+                            let mut body = vec![1, 0];
+                            body.extend_from_slice(&token.to_le_bytes());
+                            let (id, effs) = client.enqueue_mcrs(SUB_TX_QUEUE, Some(&body));
+                            self.pending.insert(id, PendingOp::RadioQueueStatus { message_id, token });
+                            self.translate_client_effects(effs, now_ms, &mut out);
+                        }
+                    }
+                }
+            }
             TimerTarget::MessageAck {
                 conversation,
                 message_id,
@@ -2973,6 +3006,7 @@ impl MeshSession {
             } else {
                 self.current_route_hex_for(&key_hex)
             };
+            let cmd = self.track_radio_text(&msg_id, &conversation, cmd, now_ms);
             if let Some(client) = self.client.as_mut() {
                 let (id, client_effects) = client.enqueue_send_text_message(cmd, now_ms);
                 self.pending.insert(
@@ -3421,6 +3455,7 @@ impl MeshSession {
                         wire_attempt,
                         timestamp,
                     ) {
+                        let cmd = self.track_radio_text(message_id, conversation, cmd, now_ms);
                         if let Some(client) = self.client.as_mut() {
                             let (id, effs) = client.enqueue_send_text_message(cmd, now_ms);
                             self.pending.insert(
@@ -3654,6 +3689,7 @@ impl MeshSession {
                     wire_attempt,
                     timestamp,
                 ) {
+                    let cmd = self.track_radio_text(message_id, conversation, cmd, now_ms);
                     if let Some(client) = self.client.as_mut() {
                         let (id, effs) = client.enqueue_send_text_message(cmd, now_ms);
                         self.pending.insert(
@@ -4659,6 +4695,7 @@ impl MeshSession {
                         next_attempt,
                         timestamp,
                     ) {
+                        let cmd = self.track_radio_text(message_id, conversation, cmd, now_ms);
                         if let Some(client) = self.client.as_mut() {
                             let (id, effs) = client.enqueue_send_text_message(cmd, now_ms);
                             self.pending.insert(
@@ -6126,11 +6163,14 @@ impl MeshSession {
     fn enqueue_channel_scoped_request(
         &mut self,
         channel_index: u8,
-        req: RequestSpec,
+        mut req: RequestSpec,
         op: PendingOp,
         now_ms: i64,
         out: &mut Vec<SessionEffect>,
     ) {
+        if let PendingOp::SendChannel { message_id, conversation } = &op {
+            req.bytes = self.track_radio_text(message_id, conversation, req.bytes, now_ms);
+        }
         let mode = self.channel_flood_override(channel_index);
         let Some(client) = self.client.as_mut() else {
             return;
@@ -7651,7 +7691,57 @@ impl MeshSession {
         now_ms: i64,
         out: &mut Vec<SessionEffect>,
     ) -> (bool, bool) {
+        // An OK/SENT response accepts a tracked frame into the radio queue.
+        // Leave the message pending until a status query confirms actual TX.
+        if let PendingOp::SendDirect { message_id, conversation, .. }
+            | PendingOp::SendChannel { message_id, conversation } = &op
+        {
+            if let Some(wait) = self.radio_queued_text.get_mut(message_id) {
+                if let Some(Frame::Sent { ack_tag, .. }) = frames.first() {
+                    record_ack_owner(&mut self.ack_owners, *ack_tag, conversation, message_id);
+                }
+                let message_id = message_id.clone();
+                let token = wait.token;
+                wait.completion = Some((op, frames));
+                self.alloc_timer(TimerTarget::RadioQueuePoll { message_id, token }, 600, out);
+                return (false, false);
+            }
+        }
         match op {
+            PendingOp::RadioQueueStatus { message_id, token } => {
+                if !self.radio_queued_text.get(&message_id).is_some_and(|w| w.token == token) {
+                    return (false, false);
+                }
+                let state = match frames.first() {
+                    Some(Frame::Mcrs { payload, .. }) if payload.len() == 8
+                        && payload[..3] == [SUB_TX_QUEUE, 1, 0]
+                        && payload[3..7] == token.to_le_bytes() => payload[7],
+                    _ => {
+                        self.alloc_timer(TimerTarget::RadioQueuePoll { message_id, token }, 1_000, out);
+                        return (false, false);
+                    }
+                };
+                match state {
+                    TX_QUEUE_WAITING => {
+                        self.alloc_timer(TimerTarget::RadioQueuePoll { message_id, token }, 1_000, out);
+                    }
+                    TX_QUEUE_SENT => {
+                        if let Some(wait) = self.radio_queued_text.remove(&message_id) {
+                            if let Some((op, frames)) = wait.completion {
+                                let result = self.handle_completed(op, frames, now_ms, out);
+                                if let Some((ack_tag, round_trip_ms)) = wait.early_ack {
+                                    self.handle_push(Frame::SendConfirmed { ack_tag, round_trip_ms }, now_ms, out);
+                                }
+                                return result;
+                            }
+                        }
+                    }
+                    TX_QUEUE_EXPIRED => self.fail_radio_queue(&message_id, "Не передано: эфир не освободился за 60 секунд", out),
+                    TX_QUEUE_FAILED => self.fail_radio_queue(&message_id, "Радио не смогло передать сообщение", out),
+                    _ => self.fail_radio_queue(&message_id, "Статус передачи неизвестен", out),
+                }
+                (false, false)
+            }
             PendingOp::AppStart => {
                 if let Some(Frame::SelfInfo { info }) = frames.into_iter().next() {
                     let rec = SelfInfoRecord::from(&info);
@@ -9129,6 +9219,12 @@ impl MeshSession {
         let is_timeout = matches!(error, ClientError::Timeout { .. });
         let msg = error.to_string();
         match op {
+            PendingOp::RadioQueueStatus { message_id, token } => {
+                if self.radio_queued_text.get(&message_id).is_some_and(|w| w.token == token) {
+                    self.alloc_timer(TimerTarget::RadioQueuePoll { message_id, token }, 1_000, out);
+                }
+                (false, false)
+            }
             PendingOp::AppStart => {
                 self.status = SessionStatus::Disconnected;
                 self.error = Some(msg);
@@ -9184,6 +9280,9 @@ impl MeshSession {
                 message_id,
                 conversation,
             } => {
+                let msg = if self.radio_queued_text.remove(&message_id).is_some() && crate::client::no_room(&error) {
+                    "Очередь радио заполнена".into()
+                } else { msg };
                 if let Some(updated) = self.mark_message_failed(&conversation, &message_id, msg) {
                     out.push(SessionEffect::MessageUpdated { message: updated });
                     out.push(SessionEffect::StateChanged);
@@ -9556,6 +9655,18 @@ impl MeshSession {
             } => {
                 let peer_matches = self.peer_data_in_flight.values()
                     .filter(|entry| entry.ack_tags.contains(&ack_tag)).take(2).count();
+                if peer_matches == 0 {
+                    if let Some(Some((_, id))) = self.ack_owners.get(&ack_tag) {
+                        if let Some(wait) = self.radio_queued_text.get_mut(id) {
+                            if wait.completion.as_ref().and_then(|(_, frames)| frames.first())
+                                .is_some_and(|frame| matches!(frame, Frame::Sent { ack_tag: tag, .. } if *tag == ack_tag))
+                            {
+                                wait.early_ack = Some((ack_tag, round_trip_ms));
+                                return (false, false);
+                            }
+                        }
+                    }
+                }
                 let (conv, msg_id) = match claim_ack(&mut self.ack_owners, ack_tag, peer_matches) {
                     AckRecipient::Ignore => return (false, false),
                     AckRecipient::PeerData => {
@@ -12838,6 +12949,46 @@ impl MeshSession {
         }
         if self.focused.as_deref() == Some(prefix_conv.as_str()) {
             self.focused = Some(full_conv);
+        }
+    }
+
+    fn track_radio_text(&mut self, id: &str, conversation: &str, cmd: Vec<u8>, now_ms: i64) -> Vec<u8> {
+        if self.client.is_none() || !has_mcrs_cap(self.mcrs.as_ref(), CAP_TX_QUEUE) {
+            return cmd;
+        }
+        self.radio_queue_sequence = self.radio_queue_sequence.wrapping_add(1);
+        let token = ((now_ms as u64 ^ (now_ms as u64 >> 32)) as u32)
+            .wrapping_mul(2654435761)
+            .wrapping_add(self.radio_queue_sequence) | 0x80000000;
+        self.radio_queued_text.insert(id.into(), RadioQueuedText {
+            conversation: conversation.into(), token, deadline: now_ms.saturating_add(70_000),
+            completion: None, early_ack: None,
+        });
+        let mut wrapped = vec![CMD_MCRS, SUB_TX_QUEUE_SEND];
+        wrapped.extend_from_slice(&token.to_le_bytes());
+        wrapped.extend_from_slice(&cmd);
+        wrapped
+    }
+
+    fn fail_radio_queue(&mut self, id: &str, reason: &str, out: &mut Vec<SessionEffect>) {
+        if let Some(wait) = self.radio_queued_text.remove(id) {
+            if let Some(msg) = self.messages.get_mut(&wait.conversation)
+                .and_then(|list| list.iter_mut().rev().find(|msg| msg.id == id))
+            {
+                if msg.status != MessageStatus::Delivered {
+                    msg.status = MessageStatus::Failed;
+                    msg.error = Some(reason.into());
+                    out.push(SessionEffect::MessageUpdated { message: msg.clone() });
+                    out.push(SessionEffect::StateChanged);
+                }
+            }
+        }
+    }
+
+    fn resolve_disconnected_radio_queue(&mut self, out: &mut Vec<SessionEffect>) {
+        let ids: Vec<_> = self.radio_queued_text.keys().cloned().collect();
+        for id in ids {
+            self.fail_radio_queue(&id, "Радио отключилось: статус передачи неизвестен", out);
         }
     }
 

@@ -38,6 +38,14 @@ pub const CAP_POWERSAVING: u32 = 1 << 14;
 pub const CAP_MQTT: u32 = 1 << 15;
 pub const CAP_PEER_DATA: u32 = 1 << 16;
 pub const CAP_ACL_PAGES: u32 = 1 << 17;
+pub const CAP_TX_QUEUE: u32 = 1 << 25;
+pub const SUB_TX_QUEUE: u8 = 0x09;
+pub const SUB_TX_QUEUE_SEND: u8 = 0x0A;
+pub const TX_QUEUE_WAITING: u8 = 1;
+pub const TX_QUEUE_SENT: u8 = 2;
+pub const TX_QUEUE_EXPIRED: u8 = 3;
+pub const TX_QUEUE_FAILED: u8 = 4;
+
 
 // Board identifiers.
 pub const BOARD_HELTEC_V4: u8 = 1;

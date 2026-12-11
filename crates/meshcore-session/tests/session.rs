@@ -89,6 +89,10 @@ fn ack_writes(session: &mut MeshSession, effects: &[SessionEffect], now_ms: i64)
 }
 
 fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
+    complete_handshake_caps(session, now_ms, 0);
+}
+
+fn complete_handshake_caps(session: &mut MeshSession, now_ms: i64, caps: u32) {
     let self_key = [0x11u8; 32];
     let alice_key = [0xAAu8; 32];
 
@@ -106,7 +110,13 @@ fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
     ack_writes(session, &eff, now_ms);
 
     // DeviceInfo (2 channels) -> queues getChannel(0..2) + syncNextMessage
-    let eff = session.on_frame(&build_device_info(2), now_ms);
+    let mut device = build_device_info(2);
+    if caps != 0 {
+        let start = device.len() - 20;
+        device[start..].fill(0);
+        device[start..start + 8].copy_from_slice(b"D320a-rs");
+    }
+    let eff = session.on_frame(&device, now_ms);
     let sends = sent_frames(&eff);
     assert_eq!(sends[0].1[0], CMD_SET_DEVICE_TIME);
     ack_writes(session, &eff, now_ms);
@@ -136,7 +146,15 @@ fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
     ack_writes(session, &eff, now_ms);
 
     // DefaultFloodScope (none) -> pumps getChannel(0)
-    let eff = session.on_frame(&[RESP_DEFAULT_FLOOD_SCOPE, 0], now_ms);
+    let mut eff = session.on_frame(&[RESP_DEFAULT_FLOOD_SCOPE, 0], now_ms);
+    if caps != 0 {
+        assert_eq!(sent_frames(&eff)[0].1, [CMD_MCRS, MCRS_SUB_INFO]);
+        ack_writes(session, &eff, now_ms);
+        let mut info = ByteWriter::new();
+        info.u8(RESP_MCRS).u8(MCRS_SUB_INFO).u8(3).u8(9).u8(2)
+            .u32(320).u32(caps).u8(4).bytes(b"D320");
+        eff = session.on_frame(&info.into_bytes(), now_ms);
+    }
     assert_eq!(sent_frames(&eff)[0].1[0], CMD_GET_CHANNEL);
     ack_writes(session, &eff, now_ms);
 
@@ -4924,4 +4942,89 @@ fn room_author_is_separate_from_conversation_and_only_unique_prefix_gets_a_name(
         assert_eq!(post.sender_name.as_deref(), Some(name));
         assert_eq!(post.room_author_prefix.as_deref(), Some(prefix));
     }
+}
+
+
+fn fire_queue_timer(session: &mut MeshSession, effects: &[SessionEffect], delay: u64, now: i64, token: &[u8]) {
+    let id = effects.iter().find_map(|e| match e {
+        SessionEffect::SetTimer { timer_id, millis } if *millis == delay => Some(*timer_id),
+        _ => None,
+    }).expect("queue status timer");
+    let effects = session.on_timeout(id, now);
+    let sends = sent_frames(&effects);
+    assert_eq!(sends.len(), 1);
+    assert_eq!(&sends[0].1[..4], &[CMD_MCRS, 9, 1, 0]);
+    assert_eq!(&sends[0].1[4..8], token);
+    ack_writes(session, &effects, now);
+}
+
+#[test]
+fn tracked_radio_text_waits_past_four_seconds_before_ack_clock() {
+    use meshcore_protocol::mcrs::CAP_TX_QUEUE;
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake_caps(&mut session, now, CAP_TX_QUEUE);
+    let peer = "aa".repeat(32);
+    let conv = contact_conversation(&peer);
+    let eff = session.send_direct(&peer, "x".repeat(160).as_str(), now + 100);
+    let bytes = &sent_frames(&eff)[0].1;
+    assert_eq!(&bytes[..2], &[CMD_MCRS, 10]);
+    assert_eq!(bytes[6], CMD_SEND_TXT_MSG);
+    assert_eq!(bytes.len(), 179);
+    let token = &bytes[2..6];
+    ack_writes(&mut session, &eff, now + 100);
+
+    let mut sent = ByteWriter::new();
+    sent.u8(RESP_SENT).u8(0).u32(0x1234_5678).u32(6000);
+    let eff = session.on_frame(&sent.into_bytes(), now + 110);
+    assert_eq!(session.messages_map()[&conv][0].status, MessageStatus::Sending);
+    assert!(!eff.iter().any(|e| matches!(e, SessionEffect::SetTimer { millis: 9000, .. })));
+    fire_queue_timer(&mut session, &eff, 600, now + 5000, token);
+
+    let mut status = vec![RESP_MCRS, 9, 1, 0];
+    status.extend_from_slice(token);
+    status.push(1);
+    let eff = session.on_frame(&status, now + 5010);
+    assert_eq!(session.messages_map()[&conv][0].status, MessageStatus::Sending);
+    fire_queue_timer(&mut session, &eff, 1000, now + 8500, token);
+    *status.last_mut().unwrap() = 2;
+    let eff = session.on_frame(&status, now + 8510);
+    assert_eq!(session.messages_map()[&conv][0].status, MessageStatus::Sent);
+    assert!(eff.iter().any(|e| matches!(e, SessionEffect::SetTimer { millis: 9000, .. })));
+
+    let mut ack = ByteWriter::new();
+    ack.u8(PUSH_SEND_CONFIRMED).u32(0x1234_5678).u32(400);
+    session.on_frame(&ack.into_bytes(), now + 8900);
+    assert_eq!(session.messages_map()[&conv][0].status, MessageStatus::Delivered);
+}
+
+#[test]
+fn tracked_channel_reports_expiry_and_queue_full() {
+    use meshcore_protocol::mcrs::CAP_TX_QUEUE;
+    let now = 1_730_000_600_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake_caps(&mut session, now, CAP_TX_QUEUE);
+    let conv = channel_conversation(0);
+    let eff = session.send_channel(0, "still in queue", now + 100);
+    let bytes = &sent_frames(&eff)[0].1;
+    assert_eq!(&bytes[..2], &[CMD_MCRS, 10]);
+    assert_eq!(bytes[6], CMD_SEND_CHANNEL_TXT_MSG);
+    ack_writes(&mut session, &eff, now + 100);
+    let eff = session.on_frame(&[RESP_OK], now + 110);
+    assert_eq!(session.messages_map()[&conv][0].status, MessageStatus::Sending);
+    fire_queue_timer(&mut session, &eff, 600, now + 60_100, &bytes[2..6]);
+    let mut status = vec![RESP_MCRS, 9, 1, 0];
+    status.extend_from_slice(&bytes[2..6]);
+    status.push(3);
+    session.on_frame(&status, now + 60_110);
+    let msg = &session.messages_map()[&conv][0];
+    assert_eq!(msg.status, MessageStatus::Failed);
+    assert!(msg.error.as_deref().unwrap().contains("60 секунд"));
+
+    let eff = session.send_channel(0, "no room", now + 60_200);
+    ack_writes(&mut session, &eff, now + 60_200);
+    session.on_frame(&[RESP_ERR, ERR_TABLE_FULL], now + 60_210);
+    let msg = &session.messages_map()[&conv][1];
+    assert_eq!(msg.status, MessageStatus::Failed);
+    assert_eq!(msg.error.as_deref(), Some("Очередь радио заполнена"));
 }

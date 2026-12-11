@@ -314,7 +314,8 @@ class OmmeshController(
     private val appContext: Context,
     val slotId: String = BleRelayServer.DEFAULT_SLOT_ID,
     private val multiHost: MultiRadioHost? = null,
-    private val useEphemeralInitialDb: Boolean = false
+    private val useEphemeralInitialDb: Boolean = false,
+    deferSessionStart: Boolean = false
 ) : RoutingBackend {
     companion object {
         private const val TAG = "OmmeshNative"
@@ -355,6 +356,7 @@ class OmmeshController(
     private val sessionHandler = Handler(sessionThread.looper)
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val isShutDown = AtomicBoolean(false)
+    private val sessionStarted = AtomicBoolean(false)
 
     private var deferredLegacyKey: String? = null
     private var activeDbRadioKey: String = if (useEphemeralInitialDb) EPHEMERAL_DB_KEY else RadioDbStore.DEFAULT_KEY
@@ -385,6 +387,10 @@ class OmmeshController(
     private val dirtyConversations = HashSet<String>()
     private var uiPublishScheduled = false
     private var lastUiPublishElapsed = 0L
+    private val publishUiRunnable = Runnable {
+        uiPublishScheduled = false
+        if (uiDirty) publishUiNow()
+    }
     private val lastNotifyByConv = HashMap<String, Long>()
     private val pendingNotifyByConv = HashMap<String, MessageRecord>()
 
@@ -502,6 +508,19 @@ class OmmeshController(
         AppSettingsStore.currentOrLoad(appContext)
         DraftsStore.init(appContext)
         LinkPreviewStore.init(appContext)
+        if (!deferSessionStart) {
+            startSession()
+        }
+    }
+
+    /**
+     * Starts the background worker session and observers. When constructed with
+     * [deferSessionStart] = true (e.g. from [RadioSessionManager] while its own fields
+     * are still initializing), the host must call this once it is ready to receive
+     * [MultiRadioHost] callbacks.
+     */
+    internal fun startSession() {
+        if (!sessionStarted.compareAndSet(false, true)) return
         sessionHandler.post { initSessionOnWorker() }
         attachBackgroundManagers()
     }
@@ -3681,11 +3700,6 @@ class OmmeshController(
             uiPublishScheduled = true
             sessionHandler.postDelayed(publishUiRunnable, interval - elapsed)
         }
-    }
-
-    private val publishUiRunnable = Runnable {
-        uiPublishScheduled = false
-        if (uiDirty) publishUiNow()
     }
 
     private fun scheduleDirectSharePublishOnWorker() {

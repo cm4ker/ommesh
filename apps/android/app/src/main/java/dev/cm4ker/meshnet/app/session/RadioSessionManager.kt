@@ -86,6 +86,7 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
         const val MAX_RADIOS = 4
         const val PREF_ACTIVE_RADIOS_JSON = "active_radios_json"
         const val PREF_ACTIVE_SLOT_RADIO_KEY = "active_slot_radio_key"
+        private const val PRIMARY_SLOT_ID = "slot-1"
         private const val STARTUP_STAGGER_MS = 450L
         private const val MAX_LOGS = 400
         private const val LOG_FILE_NAME = "ommesh_log.txt"
@@ -137,18 +138,8 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
     private val slotJobs = HashMap<String, List<Job>>()
     private var addSlotJob: Job? = null
 
-    private val primarySlot: OmmeshController = OmmeshController(
-        appContext = appContext,
-        slotId = "slot-1",
-        multiHost = this,
-        useEphemeralInitialDb = false
-    )
-
-    private val _activeSlotId = MutableStateFlow(primarySlot.slotId)
+    private val _activeSlotId = MutableStateFlow(PRIMARY_SLOT_ID)
     val activeSlotId: StateFlow<String> = _activeSlotId.asStateFlow()
-
-    private val _activeController = MutableStateFlow(primarySlot)
-    val activeController: StateFlow<OmmeshController> = _activeController.asStateFlow()
 
     private val _slotSummaries = MutableStateFlow<List<RadioSlotSummary>>(emptyList())
     val slotSummaries: StateFlow<List<RadioSlotSummary>> = _slotSummaries.asStateFlow()
@@ -177,12 +168,24 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
     private val _scopedPeerDeliveries = MutableSharedFlow<ScopedPeerDataDelivery>(extraBufferCapacity = 64)
     val scopedPeerDeliveries: SharedFlow<ScopedPeerDataDelivery> = _scopedPeerDeliveries.asSharedFlow()
 
+    private val primarySlot: OmmeshController = OmmeshController(
+        appContext = appContext,
+        slotId = PRIMARY_SLOT_ID,
+        multiHost = this,
+        useEphemeralInitialDb = false,
+        deferSessionStart = true
+    )
+
+    private val _activeController = MutableStateFlow(primarySlot)
+    val activeController: StateFlow<OmmeshController> = _activeController.asStateFlow()
+
     init {
         loadPersistedLogs()
         synchronized(lock) {
             slotsMap[primarySlot.slotId] = primarySlot
         }
         observeSlot(primarySlot)
+        primarySlot.startSession()
         primarySlot.setSlotDisplayed(true)
         refreshSummaries()
     }

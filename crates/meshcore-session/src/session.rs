@@ -1636,6 +1636,7 @@ pub struct MeshSession {
     error: Option<String>,
     pending: HashMap<RequestId, PendingOp>,
     ack_owners: AckOwners,
+    incoming_fingerprints: HashMap<String, HashSet<(u32, u64)>>,
     peer_data_guard: PeerDataGuard,
     peer_data_in_flight: HashMap<String, OutboundPeerData>,
     peer_data_queues: HashMap<String, VecDeque<OutboundPeerData>>,
@@ -1754,6 +1755,7 @@ impl MeshSession {
             error: None,
             pending: HashMap::new(),
             ack_owners: AckOwners::new(),
+            incoming_fingerprints: HashMap::new(),
             peer_data_guard: PeerDataGuard::default(),
             peer_data_in_flight: HashMap::new(),
             peer_data_queues: HashMap::new(),
@@ -1871,6 +1873,7 @@ impl MeshSession {
         }
         self.messages = snapshot.messages;
         self.ack_owners.clear();
+        self.incoming_fingerprints.clear();
         for (conv, list) in self.messages.iter_mut() {
             for msg in list.iter_mut() {
                 if msg.status == MessageStatus::Sending {
@@ -1880,6 +1883,12 @@ impl MeshSession {
                     }
                 }
                 index_message_acks(&mut self.ack_owners, conv, msg);
+                if let Some(fp) = incoming_message_fingerprint(conv, msg) {
+                    self.incoming_fingerprints
+                        .entry(conv.clone())
+                        .or_default()
+                        .insert(fp);
+                }
                 msg.next_retry_at = None;
             }
         }
@@ -1970,6 +1979,12 @@ impl MeshSession {
                 if !dst.iter().any(|existing| existing.id == m.id) {
                     out.push(SessionEffect::MessageAdded { message: m.clone() });
                     index_message_acks(&mut self.ack_owners, &conv, &m);
+                    if let Some(fp) = incoming_message_fingerprint(&conv, &m) {
+                        self.incoming_fingerprints
+                            .entry(conv.clone())
+                            .or_default()
+                            .insert(fp);
+                    }
                     dst.push(m);
                 }
             }
@@ -2410,6 +2425,7 @@ impl MeshSession {
         self.reaction_watch.clear();
         self.reaction_watch_order.clear();
         self.ack_owners.clear();
+        self.incoming_fingerprints.clear();
         self.pending_reactions.clear();
         self.focused = None;
         self.error = None;
@@ -3918,6 +3934,7 @@ impl MeshSession {
     pub fn delete_conversation(&mut self, conversation: &str) -> Vec<SessionEffect> {
         let mut out = Vec::new();
         let removed_msgs = self.messages.remove(conversation).is_some();
+        self.incoming_fingerprints.remove(conversation);
         let removed_unread = self.unread.remove(conversation).is_some();
         self.marks_told.remove(conversation);
         self.pending_marks.remove(conversation);
@@ -9012,6 +9029,7 @@ impl MeshSession {
                         text,
                         ..
                     } => {
+                        self.note_peer_taken();
                         if txt_type == TXT_TYPE_CLI_DATA {
                             self.ingest_contact_cli_data(sender_prefix, text, timestamp, now_ms, out);
                         } else {
@@ -9041,6 +9059,7 @@ impl MeshSession {
                         text,
                         ..
                     } => {
+                        self.note_peer_taken();
                         self.ingest_channel_message(
                             channel_index,
                             text,
@@ -9063,6 +9082,7 @@ impl MeshSession {
                         data,
                         ..
                     } => {
+                        self.note_peer_taken();
                         self.ensure_channel_fetched(channel_index, now_ms, out);
                         if data_type == REACTION_DATA_TYPE {
                             if let Some(r) = decode_reaction(&data) {
@@ -12384,6 +12404,29 @@ impl MeshSession {
                 Some(name.to_string())
             }
         };
+        // A sender that heard no acknowledgement sends the same message again,
+        // stamp and all, and the radio hands up every copy that arrives; a phone's
+        // relay also hands a message again when it was not told it was saved.
+        let fp = incoming_fingerprint(timestamp, room_author_prefix.as_deref(), &text);
+        if self
+            .incoming_fingerprints
+            .get(&conversation)
+            .is_some_and(|set| set.contains(&fp))
+            && self.messages.get(&conversation).is_some_and(|list| {
+                list.iter().rev().any(|m| {
+                    m.timestamp == timestamp
+                        && m.direction == MessageDirection::In
+                        && m.room_author_prefix == room_author_prefix
+                        && m.text == text
+                })
+            })
+        {
+            let who = sender_name.as_deref().unwrap_or(&prefix_hex);
+            out.push(SessionEffect::Log {
+                line: format!("another copy of a message from {who}, sent again"),
+            });
+            return false;
+        }
         let id = self.alloc_msg_id(now_ms);
         let record = MessageRecord {
             room_author_prefix,
@@ -12418,6 +12461,10 @@ impl MeshSession {
             .entry(conversation.clone())
             .or_default()
             .push(record.clone());
+        self.incoming_fingerprints
+            .entry(conversation.clone())
+            .or_default()
+            .insert(fp);
         out.push(SessionEffect::MessageAdded { message: record });
         self.record_incoming_unread(&conversation, out);
         self.check_pending_read_mark(&conversation, timestamp, &msg_text, now_ms, out);
@@ -12484,6 +12531,29 @@ impl MeshSession {
                 out,
             );
         }
+        // A phone's relay hands a message again when it was not told it was saved;
+        // the radio itself never hands one up twice, as it drops a packet it has
+        // heard before. Check the O(1) fingerprint index before scanning exact fields.
+        let fp = incoming_fingerprint(timestamp, sender_name.as_deref(), &text);
+        if self
+            .incoming_fingerprints
+            .get(&conversation)
+            .is_some_and(|set| set.contains(&fp))
+            && self.messages.get(&conversation).is_some_and(|list| {
+                list.iter().rev().any(|m| {
+                    m.timestamp == timestamp
+                        && m.direction == MessageDirection::In
+                        && m.sender_name == sender_name
+                        && m.text == text
+                })
+            })
+        {
+            let who = sender_name.as_deref().unwrap_or("someone");
+            out.push(SessionEffect::Log {
+                line: format!("another copy of a message from {who} in {conversation}, set aside"),
+            });
+            return false;
+        }
         let id = self.alloc_msg_id(now_ms);
         let record = MessageRecord {
             room_author_prefix: None,
@@ -12518,6 +12588,10 @@ impl MeshSession {
             .entry(conversation.clone())
             .or_default()
             .push(record.clone());
+        self.incoming_fingerprints
+            .entry(conversation.clone())
+            .or_default()
+            .insert(fp);
         out.push(SessionEffect::MessageAdded { message: record });
         self.record_incoming_unread(&conversation, out);
         self.check_pending_read_mark(&conversation, timestamp, &msg_text, now_ms, out);
@@ -12801,11 +12875,27 @@ impl MeshSession {
         }
         let prefix_conv = prefix_conversation(&full_key_hex[..prefix_len]);
         let full_conv = contact_conversation(full_key_hex);
-        if let Some(mut orphaned) = self.messages.remove(&prefix_conv) {
+        let mut skipped_duplicates: u32 = 0;
+        self.incoming_fingerprints.remove(&prefix_conv);
+        if let Some(orphaned) = self.messages.remove(&prefix_conv) {
             out.push(SessionEffect::ConversationCleared {
                 conversation: prefix_conv.clone(),
             });
-            for msg in &mut orphaned {
+            let target = self.messages.entry(full_conv.clone()).or_default();
+            let target_fps = self.incoming_fingerprints.entry(full_conv.clone()).or_default();
+            for mut msg in orphaned {
+                let fp = incoming_message_fingerprint(&full_conv, &msg);
+                let is_dup = fp.is_some_and(|k| target_fps.contains(&k))
+                    && target.iter().rev().any(|existing| {
+                        existing.timestamp == msg.timestamp
+                            && existing.direction == MessageDirection::In
+                            && existing.room_author_prefix == msg.room_author_prefix
+                            && existing.text == msg.text
+                    });
+                if is_dup {
+                    skipped_duplicates = skipped_duplicates.saturating_add(1);
+                    continue;
+                }
                 msg.conversation = full_conv.clone();
                 if msg.direction == MessageDirection::In
                     && msg.room_author_prefix.is_none()
@@ -12813,12 +12903,14 @@ impl MeshSession {
                 {
                     msg.sender_name = Some(name.to_string());
                 }
+                if let Some(k) = fp {
+                    target_fps.insert(k);
+                }
                 out.push(SessionEffect::MessageAdded {
                     message: msg.clone(),
                 });
+                target.push(msg);
             }
-            let target = self.messages.entry(full_conv.clone()).or_default();
-            target.extend(orphaned);
             target.sort_by_key(|m| (m.received_at, m.timestamp));
         }
         if let Some(count) = self.unread.remove(&prefix_conv) {
@@ -12826,15 +12918,18 @@ impl MeshSession {
                 conversation: prefix_conv.clone(),
                 count: 0,
             });
-            let next_count = {
-                let e = self.unread.entry(full_conv.clone()).or_insert(0);
-                *e += count;
-                *e
-            };
-            out.push(SessionEffect::UnreadChanged {
-                conversation: full_conv.clone(),
-                count: next_count,
-            });
+            let migrated = count.saturating_sub(skipped_duplicates);
+            if migrated > 0 {
+                let next_count = {
+                    let e = self.unread.entry(full_conv.clone()).or_insert(0);
+                    *e += migrated;
+                    *e
+                };
+                out.push(SessionEffect::UnreadChanged {
+                    conversation: full_conv.clone(),
+                    count: next_count,
+                });
+            }
         }
         if self.focused.as_deref() == Some(prefix_conv.as_str()) {
             self.focused = Some(full_conv);
@@ -14069,6 +14164,38 @@ impl MeshSession {
             Some((id, true))
         }
     }
+}
+
+fn incoming_message_fingerprint(conversation: &str, msg: &MessageRecord) -> Option<(u32, u64)> {
+    if msg.direction != MessageDirection::In {
+        return None;
+    }
+    let who = if conversation.starts_with("ch:") {
+        msg.sender_name.as_deref()
+    } else {
+        msg.room_author_prefix.as_deref()
+    };
+    Some(incoming_fingerprint(msg.timestamp, who, &msg.text))
+}
+
+fn incoming_fingerprint(timestamp: u32, who: Option<&str>, text: &str) -> (u32, u64) {
+    // 64-bit FNV-1a over (who, 0x00, text); hash hits are always verified against exact fields.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    if let Some(w) = who {
+        feed(&mut h, &[1]);
+        feed(&mut h, w.as_bytes());
+    } else {
+        feed(&mut h, &[0]);
+    }
+    feed(&mut h, &[0]);
+    feed(&mut h, text.as_bytes());
+    (timestamp, h)
 }
 
 fn prepare_cli_command(draft: &str) -> String {

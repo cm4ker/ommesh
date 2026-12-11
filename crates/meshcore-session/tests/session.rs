@@ -1,8 +1,8 @@
 use meshcore_protocol::bytes::ByteWriter;
 use meshcore_protocol::codes::*;
 use meshcore_session::{
-    channel_conversation, contact_conversation, MeshSession, MessageDirection, MessageStatus,
-    SessionEffect, SessionStatus,
+    channel_conversation, contact_conversation, prefix_conversation, MeshSession, MessageDirection,
+    MessageStatus, SessionEffect, SessionStatus,
 };
 
 fn build_self_info(name: &str, pub_key: &[u8; 32]) -> Vec<u8> {
@@ -4924,4 +4924,188 @@ fn room_author_is_separate_from_conversation_and_only_unique_prefix_gets_a_name(
         assert_eq!(post.sender_name.as_deref(), Some(name));
         assert_eq!(post.room_author_prefix.as_deref(), Some(prefix));
     }
+}
+
+#[test]
+fn duplicate_incoming_contact_and_channel_messages_are_ignored_while_distinct_timestamps_stay() {
+    let now = 1_730_000_500_000;
+    let mut s = MeshSession::new("Android");
+    complete_handshake(&mut s, now);
+
+    let dm_conv = contact_conversation(&"aa".repeat(32));
+    let ch_conv = channel_conversation(0);
+    let room_key = [0xDD; 32];
+    let room_conv = contact_conversation(&"dd".repeat(32));
+    s.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Town Hall", &room_key, ADV_TYPE_ROOM),
+        now + 5,
+    );
+
+    let deliver_contact = |s: &mut MeshSession,
+                           sender: &[u8],
+                           signer: Option<[u8; 4]>,
+                           ts: u32,
+                           text: &str,
+                           at: i64|
+     -> Vec<SessionEffect> {
+        let mut effs = s.on_frame(&[PUSH_MSG_WAITING], at);
+        ack_writes(s, &effs, at);
+        let mut f = ByteWriter::new();
+        f.u8(RESP_CONTACT_MSG_RECV_V3)
+            .i8(20)
+            .zeros(2)
+            .bytes(sender)
+            .u8(0)
+            .u8(if signer.is_some() {
+                TXT_TYPE_SIGNED_PLAIN
+            } else {
+                TXT_TYPE_PLAIN
+            })
+            .u32(ts);
+        if let Some(prefix) = signer {
+            f.bytes(&prefix);
+        }
+        f.string(text);
+        let got = s.on_frame(&f.into_bytes(), at + 1);
+        ack_writes(s, &got, at + 1);
+        effs.extend(got);
+        effs.extend(s.on_frame(&[RESP_NO_MORE_MESSAGES], at + 2));
+        effs
+    };
+
+    let deliver_channel =
+        |s: &mut MeshSession, channel_idx: u8, ts: u32, raw_text: &str, at: i64| -> Vec<SessionEffect> {
+            let mut effs = s.on_frame(&[PUSH_MSG_WAITING], at);
+            ack_writes(s, &effs, at);
+            let mut f = ByteWriter::new();
+            f.u8(RESP_CHANNEL_MSG_RECV_V3)
+                .i8(24)
+                .zeros(2)
+                .u8(channel_idx)
+                .u8(1)
+                .u8(TXT_TYPE_PLAIN)
+                .u32(ts)
+                .string(raw_text);
+            let got = s.on_frame(&f.into_bytes(), at + 1);
+            ack_writes(s, &got, at + 1);
+            effs.extend(got);
+            effs.extend(s.on_frame(&[RESP_NO_MORE_MESSAGES], at + 2));
+            effs
+        };
+
+    // 1. Same DM delivered 3 times at 0s, 10s, 40s (retry / relay replay): only 1 row & 1 MessageAdded.
+    let base_ts = (now / 1000) as u32;
+    let mut dm_added = 0usize;
+    for offset_ms in [0i64, 10_000, 40_000] {
+        let effs = deliver_contact(&mut s, &[0xAA; 6], None, base_ts, "Привет!", now + 100 + offset_ms);
+        dm_added += effs
+            .iter()
+            .filter(|e| matches!(e, SessionEffect::MessageAdded { .. }))
+            .count();
+    }
+    assert_eq!(dm_added, 1, "replayed DM must emit MessageAdded only once");
+    assert_eq!(s.snapshot().messages[&dm_conv].len(), 1);
+    assert_eq!(s.snapshot().unread.get(&dm_conv).copied(), Some(1));
+
+    // Distinct message with identical text and newer timestamp must still be stored.
+    let eff_dm2 = deliver_contact(&mut s, &[0xAA; 6], None, base_ts + 5, "Привет!", now + 50_000);
+    assert_eq!(
+        eff_dm2
+            .iter()
+            .filter(|e| matches!(e, SessionEffect::MessageAdded { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(s.snapshot().messages[&dm_conv].len(), 2);
+    assert_eq!(s.snapshot().unread.get(&dm_conv).copied(), Some(2));
+
+    // 2. Same channel message delivered 3 times at 0s, 10s, 40s: only 1 row & 1 MessageAdded.
+    let mut ch_added = 0usize;
+    for offset_ms in [0i64, 10_000, 40_000] {
+        let effs = deliver_channel(&mut s, 0, base_ts + 10, "Alice: Привет всем", now + 60_000 + offset_ms);
+        ch_added += effs
+            .iter()
+            .filter(|e| matches!(e, SessionEffect::MessageAdded { .. }))
+            .count();
+    }
+    assert_eq!(ch_added, 1, "replayed channel message must emit MessageAdded only once");
+    assert_eq!(s.snapshot().messages[&ch_conv].len(), 1);
+    assert_eq!(s.snapshot().unread.get(&ch_conv).copied(), Some(1));
+
+    // Distinct timestamp or different sender with the same text must both be preserved.
+    deliver_channel(&mut s, 0, base_ts + 15, "Alice: Привет всем", now + 110_000);
+    deliver_channel(&mut s, 0, base_ts + 10, "Bob: Привет всем", now + 111_000);
+    assert_eq!(s.snapshot().messages[&ch_conv].len(), 3);
+    assert_eq!(s.snapshot().unread.get(&ch_conv).copied(), Some(3));
+
+    // 3. Room posts deduplicate per (author prefix, timestamp, text), keeping other authors.
+    let mut room_added = 0usize;
+    for offset_ms in [0i64, 10_000] {
+        let effs = deliver_contact(
+            &mut s,
+            &room_key[..6],
+            Some([0xAA; 4]),
+            base_ts + 20,
+            "ok",
+            now + 120_000 + offset_ms,
+        );
+        room_added += effs
+            .iter()
+            .filter(|e| matches!(e, SessionEffect::MessageAdded { .. }))
+            .count();
+    }
+    assert_eq!(room_added, 1);
+    deliver_contact(&mut s, &room_key[..6], Some([0xBB; 4]), base_ts + 20, "ok", now + 135_000);
+    assert_eq!(s.snapshot().messages[&room_conv].len(), 2);
+}
+
+#[test]
+fn reconcile_prefix_conversation_drops_duplicate_incoming_messages() {
+    let now = 1_730_000_500_000;
+    let mut s = MeshSession::new("Android");
+    complete_handshake(&mut s, now);
+
+    let alice_key = [0xAA; 32];
+    let alice_hex = "aa".repeat(32);
+    let dm_conv = contact_conversation(&alice_hex);
+    let ts = (now / 1000) as u32;
+
+    let deliver = |s: &mut MeshSession, at: i64| {
+        let start = s.on_frame(&[PUSH_MSG_WAITING], at);
+        ack_writes(s, &start, at);
+        let mut f = ByteWriter::new();
+        f.u8(RESP_CONTACT_MSG_RECV_V3)
+            .i8(20)
+            .zeros(2)
+            .bytes(&alice_key[..6])
+            .u8(0)
+            .u8(TXT_TYPE_PLAIN)
+            .u32(ts)
+            .string("Same text");
+        let got = s.on_frame(&f.into_bytes(), at + 1);
+        ack_writes(s, &got, at + 1);
+        s.on_frame(&[RESP_NO_MORE_MESSAGES], at + 2);
+    };
+
+    // First copy stored under full contact conversation.
+    deliver(&mut s, now + 100);
+    assert_eq!(s.snapshot().messages[&dm_conv].len(), 1);
+    assert_eq!(s.snapshot().unread.get(&dm_conv).copied(), Some(1));
+
+    // Remove contact so a replayed copy lands under p:<prefix>, then re-learn contact.
+    let rm = s.remove_contact(&alice_hex, now + 200);
+    ack_writes(&mut s, &rm, now + 200);
+    s.on_frame(&[RESP_OK], now + 210);
+
+    deliver(&mut s, now + 300);
+    let pfx_conv = prefix_conversation(&"aa".repeat(6));
+    assert_eq!(s.snapshot().messages[&pfx_conv].len(), 1);
+
+    s.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Alice", &alice_key, ADV_TYPE_CHAT),
+        now + 400,
+    );
+    assert!(!s.snapshot().messages.contains_key(&pfx_conv));
+    assert_eq!(s.snapshot().messages[&dm_conv].len(), 1);
+    assert_eq!(s.snapshot().unread.get(&dm_conv).copied(), Some(1));
 }

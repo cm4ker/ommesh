@@ -5062,6 +5062,73 @@ mod tests {
     }
 
     #[test]
+    fn relay_saved_checkpoints_duplicate_inbox_messages_without_duplicate_rows() {
+        let path = crate::store::scratch("relay-duplicate-inbox");
+        let s = Session::new(path.clone(), "Ommesh Android".into());
+        let now = 1_730_002_000_000;
+        enable_relay(&s, now);
+        let ts = (now / 1000) as u32;
+
+        let mut dm_frame = ByteWriter::new();
+        dm_frame
+            .u8(RESP_CONTACT_MSG_RECV_V3)
+            .i8(20)
+            .u16(0)
+            .bytes(&[0xAA; 6])
+            .u8(0)
+            .u8(TXT_TYPE_PLAIN)
+            .u32(ts)
+            .string("hello dm");
+        let dm_bytes = dm_frame.into_bytes();
+
+        let mut ch_frame = ByteWriter::new();
+        ch_frame
+            .u8(RESP_CHANNEL_MSG_RECV_V3)
+            .i8(24)
+            .u16(0)
+            .u8(0)
+            .u8(1)
+            .u8(TXT_TYPE_PLAIN)
+            .u32(ts + 1)
+            .string("Alice: hello channel");
+        let ch_bytes = ch_frame.into_bytes();
+
+        let mut expected_taken = 0u32;
+        for round in 0..3i64 {
+            for (idx, frame) in [&dm_bytes, &ch_bytes].iter().enumerate() {
+                expected_taken += 1;
+                let at = now + 1_000 + round * 10_000 + (idx as i64) * 100;
+                let waiting = s.from_radio(vec![PUSH_MSG_WAITING], at);
+                ack_first_write(&s, &waiting, at + 1);
+                let mut out = s.from_radio_buffered((*frame).clone(), at + 2);
+                ack_first_write(&s, &out, at + 3);
+                let end = s.from_radio(vec![RESP_NO_MORE_MESSAGES], at + 4);
+                let flushed = s.flush_db();
+                out.extend(end.clone());
+                out.extend(flushed.clone());
+
+                let added = out
+                    .iter()
+                    .filter(|a| matches!(a, SessionAction::MessageAdded { .. }))
+                    .count();
+                if round == 0 {
+                    assert_eq!(added, 1, "first delivery must add the message");
+                } else {
+                    assert_eq!(added, 0, "replayed inbox copy must not emit MessageAdded");
+                }
+                assert_eq!(relay_saved(&out), vec![(expected_taken, 0)]);
+                ack_first_write(&s, &flushed, at + 5);
+                ack_first_write(&s, &end, at + 6);
+            }
+        }
+
+        drop(s);
+        let reopened = Session::new(path, "Ommesh Android".into());
+        let msgs = reopened.all_messages_page(0, 10);
+        assert_eq!(msgs.len(), 2, "SQLite must hold only 1 DM + 1 channel message");
+    }
+
+    #[test]
     fn relay_saved_never_advertises_memory_only_or_unavailable_storage() {
         let missing = std::path::PathBuf::from(crate::store::scratch("no-db-dir")).join("data.sqlite");
         for path in [missing.to_str().unwrap(), ":memory:"] {

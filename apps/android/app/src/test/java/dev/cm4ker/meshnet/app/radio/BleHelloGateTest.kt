@@ -117,9 +117,16 @@ class BleHelloGateTest {
 
     @Test fun sharedMtuMayArriveEarlyOrLateButMustBelongToThisGatt() {
         gate.reset(esp)
+        assertFalse(gate.isConnected(esp))
+        gate.onMtu(esp, 23, false, 6)
+        assertFalse(gate.isConnected(esp))
+        assertEquals("MTU=23, GATT=6", gate.rejection)
         gate.onMtu(esp, 251, true)
+        assertEquals(null, gate.rejection)
         assertFalse(gate.canDiscover(esp))
         assertTrue(gate.connect(esp))
+        assertTrue(gate.isConnected(esp))
+        assertFalse(gate.isConnected(nrf))
         assertFalse(gate.connect(esp))
         gate.onMtu(esp, 23, false)
         assertTrue(gate.canDiscover(esp))

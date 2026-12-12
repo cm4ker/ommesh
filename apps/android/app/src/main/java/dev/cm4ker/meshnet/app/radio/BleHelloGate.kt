@@ -29,6 +29,8 @@ internal class BleHelloGate<G : Any, D : Any> {
         return true
     }
 
+    fun isConnected(gatt: G): Boolean = owner === gatt && connected
+
     fun onMtu(gatt: G, size: Int, success: Boolean, status: Int? = null) {
         // Android 14+ shares MTU on an ACL. A failed duplicate request is not a new MTU.
         if (owner !== gatt) return

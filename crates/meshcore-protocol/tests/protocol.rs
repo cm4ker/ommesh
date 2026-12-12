@@ -246,3 +246,18 @@ fn packet_and_peer_helpers() {
     let mark = ReadMark { timestamp: 123, hash: text_hash("hi") };
     assert_eq!(read_mark_of(&read_mark_value(mark)), Some(mark));
 }
+
+#[test]
+fn device_query_mcrs_probe_recognizes_only_expected_firmware_hints() {
+    use meshcore_protocol::mcrs::should_probe_mcrs_info;
+    for version in [
+        "v1.17.1-rs", "ommesh-fw D320-rs", "ommesh-fw D320LBTW-r", "ommesh-fw D320LBTWXY",
+    ] {
+        assert!(should_probe_mcrs_info(version), "{version}");
+    }
+    for version in [
+        "", "MeshCore v1.19", "MeshCore D320LBTW-r", "ommesh-fw D320-r", "ommesh-fw D320 LBTW",
+    ] {
+        assert!(!should_probe_mcrs_info(version), "{version}");
+    }
+}

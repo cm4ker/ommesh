@@ -1645,6 +1645,12 @@ impl Session {
         inner.apply(effects, 0)
     }
 
+    pub fn companion_alerts(&self, link: u32, op: u8, draft: Vec<u8>, now_ms: i64) -> Vec<SessionAction> {
+        let mut inner = self.lock();
+        let effects = inner.session.companion_alerts(link, op, &draft, now_ms);
+        inner.apply(effects, now_ms)
+    }
+
     pub fn send_advert(&self, flood: bool, now_ms: i64) -> Vec<SessionAction> {
         let mut inner = self.lock();
         let effects = inner.session.send_advert(flood, now_ms);

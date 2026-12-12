@@ -5109,3 +5109,553 @@ fn reconcile_prefix_conversation_drops_duplicate_incoming_messages() {
     assert_eq!(s.snapshot().messages[&dm_conv].len(), 1);
     assert_eq!(s.snapshot().unread.get(&dm_conv).copied(), Some(1));
 }
+
+/// A protocol-capable fixture completes the normal radio handshake. No special "ready" constructor.
+fn alerts_handshake(session: &mut MeshSession, caps: u32, role: u8, now: i64) -> u32 {
+    alerts_board_handshake(session, caps, role, meshcore_protocol::mcrs::BOARD_HELTEC_T096, now)
+}
+
+fn alerts_board_handshake(session: &mut MeshSession, caps: u32, role: u8, board: u8, now: i64) -> u32 {
+    alerts_board_handshake_with_version(session, caps, role, board, "Bench-rs", now)
+}
+
+fn alerts_board_handshake_with_version(
+    session: &mut MeshSession, caps: u32, role: u8, board: u8, firmware_version: &str, now: i64,
+) -> u32 {
+    let mut eff = session.connect(now);
+    let mut cmds = sent_frames(&eff);
+    for step in 0..70 {
+        let Some((id, cmd)) = cmds.pop() else { break; };
+        let t = now + step;
+        session.on_write_done(id, true, None, t);
+        let reply = match cmd[0] {
+            CMD_APP_START => build_self_info("Bench", &[0x33;32]),
+            CMD_DEVICE_QUERY => {
+                let mut d=build_device_info(1);
+                // D320 cmp_put_str_padded writes at most 20 bytes (including
+                // the "ommesh-fw " prefix and the "-rs" marker).
+                assert!(firmware_version.is_ascii());
+                if firmware_version.starts_with("ommesh-fw ") {
+                    // Same DEVICE_INFO wire extent as D320's BLE response:
+                    // fw code v14, 350 contacts, 40 channels, two tail bytes.
+                    d[1..4].copy_from_slice(&[14, 175, 40]);
+                    d.extend([0, 0]);
+                    assert_eq!(d.len(), 82);
+                }
+                let bytes = firmware_version.as_bytes();
+                let n = bytes.len().min(20);
+                d[60..80].fill(0);
+                d[60..60+n].copy_from_slice(&bytes[..n]);
+                d
+            }
+            CMD_SET_DEVICE_TIME | CMD_SET_FLOOD_SCOPE_KEY => vec![RESP_OK],
+            CMD_GET_BATT_AND_STORAGE => build_batt(4000),
+            CMD_GET_DEFAULT_FLOOD_SCOPE => vec![RESP_DEFAULT_FLOOD_SCOPE,0],
+            CMD_GET_CONTACTS => {
+                session.on_frame(&[RESP_CONTACTS_START,0,0,0,0],t);
+                vec![RESP_END_OF_CONTACTS,0,0,0,0]
+            }
+            CMD_MCRS => {
+                assert_eq!(cmd,vec![CMD_MCRS,MCRS_SUB_INFO]); // no proactive settings probe
+                let mut w=ByteWriter::new();
+                w.u8(RESP_MCRS).u8(MCRS_SUB_INFO).u8(3).u8(board).u8(role).u32(5).u32(caps);
+                if firmware_version.starts_with("ommesh-fw ") {
+                    // Authored D320 MCRS INFO carries exactly 11 product bytes.
+                    w.u8(11).bytes(&firmware_version.as_bytes()[..11]);
+                } else {
+                    w.u8(0);
+                }
+                w.into_bytes()
+            }
+            CMD_GET_CHANNEL => build_channel_info(cmd[1], "", &[0;16]),
+            CMD_SYNC_NEXT_MESSAGE => vec![RESP_NO_MORE_MESSAGES],
+            _ => vec![RESP_ERR,1],
+        };
+        eff=session.on_frame(&reply,t);
+        cmds.extend(sent_frames(&eff));
+    }
+    assert_eq!(session.status(),SessionStatus::Ready);
+    session.meta_snapshot().alerts.link
+}
+
+#[test]
+fn companion_alerts_uses_current_capability_and_fresh_readback() {
+    use meshcore_protocol::alerts::*;
+    let t=1_730_040_000_000;
+    let mut s=MeshSession::new("WIP");
+    let link=alerts_handshake(&mut s,CAP,2,t);
+    let d=[1,2,2,0x64,5,0xa4,1];
+    let quiet=[0,0,0,255,255,255,255];
+    let reply=|op:u8, storage:u8, p:&[u8]| [vec![RESP_MCRS,SUB,1,op,7,storage],p.to_vec()].concat();
+    assert!(s.companion_alerts(link,SET,&d,t+90).is_empty()); // no read of output caps yet
+    assert!(s.companion_alerts(link+1,GET,&[],t+90).is_empty());
+    let e=s.companion_alerts(link,GET,&[],t+90);
+    assert_eq!(sent_frames(&e)[0].1,[CMD_MCRS,SUB,1,GET]);
+    ack_writes(&mut s,&e,t+90);
+    s.on_frame(&reply(GET,0,&quiet),t+94);
+    for durable in [0,1] {
+        let e=s.companion_alerts(link,SET,&d,t+100);
+        assert_eq!(sent_frames(&e)[0].1,[vec![CMD_MCRS,SUB,1,SET],d.to_vec()].concat());
+        assert!(s.companion_alerts(link,TEST,&d,t+100).is_empty());
+        ack_writes(&mut s,&e,t+100);
+        let e=s.on_frame(&reply(SET,1,&d),t+101);
+        assert_eq!(sent_frames(&e)[0].1,[CMD_MCRS,SUB,1,GET]);
+        assert_eq!(s.meta_snapshot().alerts.phase,"busy");
+        ack_writes(&mut s,&e,t+102);
+        // Stray repeat of SET must not stand in for GET.
+        s.on_frame(&reply(SET,1,&d),t+103);
+        assert_eq!(s.meta_snapshot().alerts.phase,"busy");
+        s.on_frame(&reply(GET,durable,&d),t+104);
+        assert_eq!(s.meta_snapshot().alerts.phase, if durable==0 {"temporary"} else {"saved"});
+    }
+    for (op,data,want) in [(TEST,&quiet[..],"tested"),(SILENCE,&[][..],"silenced")] {
+        let e=s.companion_alerts(link,op,data,t+120); ack_writes(&mut s,&e,t+120);
+        s.on_frame(&reply(op,1,&d),t+121);
+        let state=s.meta_snapshot().alerts;
+        assert_eq!(state.phase,want); assert_eq!(state.report.unwrap().profile,d);
+    }
+    let e=s.companion_alerts(link,SET,&quiet,t+127); ack_writes(&mut s,&e,t+127);
+    let e=s.on_frame(&reply(SET,1,&quiet),t+128); ack_writes(&mut s,&e,t+128);
+    s.on_frame(&reply(GET,1,&d),t+129);
+    assert_eq!(s.meta_snapshot().alerts.phase,"different");
+    let e=s.companion_alerts(link,GET,&[],t+130); ack_writes(&mut s,&e,t+130);
+    s.on_frame(&[RESP_ERR,1],t+131);
+    assert_eq!(s.meta_snapshot().alerts.phase,"unverified");
+    assert_eq!(s.meta_snapshot().alerts.report.unwrap().profile, d); // last known form stays mounted
+    assert!(s.companion_alerts(link,TEST,&quiet,t+132).is_empty()); // use only fresh verified output masks
+    s.disconnect(None,t+140);
+    assert!(s.companion_alerts(link,GET,&[],t+141).is_empty());
+    let next=alerts_handshake(&mut s,CAP,2,t+180);
+    assert_ne!(link,next); assert!(s.companion_alerts(link,GET,&[],t+260).is_empty());
+}
+
+#[test]
+fn companion_alerts_old_radio_cached_snapshot_and_other_roles_are_not_probed() {
+    use meshcore_protocol::alerts::*;
+    let mut s=MeshSession::new("test"); let t=1_730_040_000_000;
+    complete_handshake(&mut s,t);
+    let link=s.meta_snapshot().alerts.link;
+    assert_eq!(s.meta_snapshot().alerts.discovery,"unsupported");
+    assert!(s.companion_alerts(link,GET,&[],t+200).is_empty());
+    for (caps,role) in [(6,2),(CAP,1),(CAP_EXTERNAL_LED,2)] {
+        let mut s=MeshSession::new("test");
+        let link=alerts_handshake(&mut s,caps,role,t);
+        assert_eq!(s.meta_snapshot().alerts.discovery,"unsupported");
+        assert!(s.companion_alerts(link,GET,&[],t+200).is_empty());
+    }
+    let mut old=MeshSession::new("old"); let link=alerts_handshake(&mut old,CAP,2,t);
+    let mut restored=MeshSession::new("restored"); restored.restore(old.snapshot());
+    assert_eq!(restored.meta_snapshot().alerts.link,0);
+    assert!(restored.companion_alerts(link,GET,&[],t+200).is_empty());
+}
+
+#[test]
+fn companion_alerts_v2_selects_only_negotiated_led_and_never_retries_with_v1() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut s = MeshSession::new("Native Lab");
+    let link = alerts_handshake(&mut s, CAP|CAP_EXTERNAL_LED, 2, t);
+    assert_eq!(s.meta_snapshot().alerts.schema, V2);
+    let profile = [2,2,1,255,255,255,255];
+    let off = [0,0,0,255,255,255,255];
+    let reply = |schema,op,outs,config:&[u8]| [vec![RESP_MCRS,SUB,schema,op,outs,1], config.to_vec()].concat();
+    let get = s.companion_alerts(link,GET,&[],t+90);
+    assert_eq!(sent_frames(&get)[0].1,[CMD_MCRS,SUB,V2,GET]);
+    ack_writes(&mut s,&get,t+90);
+    s.on_frame(&reply(V1,GET,7,&off),t+91); // stale schema is not an answer
+    assert_eq!(s.meta_snapshot().alerts.phase,"busy");
+    s.on_frame(&reply(V2,GET,7,&off),t+92);
+    assert!(s.companion_alerts(link,TEST,&profile,t+93).is_empty()); // no external output reported
+    let get=s.companion_alerts(link,GET,&[],t+94);
+    ack_writes(&mut s,&get,t+94);
+    s.on_frame(&reply(V2,GET,15,&off),t+95);
+    let preview=s.companion_alerts(link,TEST,&profile,t+96);
+    assert_eq!(sent_frames(&preview)[0].1,[vec![CMD_MCRS,SUB,V2,TEST],profile.to_vec()].concat());
+    ack_writes(&mut s,&preview,t+96);
+    s.on_frame(&reply(V2,TEST,15,&off),t+97);
+    assert_eq!(s.meta_snapshot().alerts.report.unwrap().profile,off); // preview is not a write
+    let set=s.companion_alerts(link,SET,&profile,t+98);
+    ack_writes(&mut s,&set,t+98);
+    let get=s.on_frame(&reply(V2,SET,15,&profile),t+99);
+    assert_eq!(sent_frames(&get)[0].1,[CMD_MCRS,SUB,V2,GET]);
+    ack_writes(&mut s,&get,t+99);
+    let actions=s.on_frame(&[RESP_ERR,1],t+100);
+    assert!(sent_frames(&actions).is_empty()); // no automatic downgrade/replay
+    assert_eq!(s.meta_snapshot().alerts.phase,"unverified");
+    assert_eq!(s.meta_snapshot().alerts.schema,V2);
+    assert!(s.companion_alerts(link,SET,&profile,t+101).is_empty());
+
+    s.disconnect(None,t+102);
+    let next=alerts_board_handshake(&mut s,CAP|CAP_EXTERNAL_LED,2,meshcore_protocol::mcrs::BOARD_HELTEC_T114,t+120);
+    assert!(s.companion_alerts(link,GET,&[],t+210).is_empty()); // previous T096 link is stale
+    assert_eq!(s.meta_snapshot().alerts.schema,V1); // v2 D45 mapping is T096 only
+    let get=s.companion_alerts(next,GET,&[],t+211);
+    assert_eq!(sent_frames(&get)[0].1,[CMD_MCRS,SUB,V1,GET]);
+}
+
+#[test]
+fn companion_alert_focus_is_capability_gated_and_does_not_change_profile_state() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut s = MeshSession::new("Native Lab");
+    let link = alerts_handshake(&mut s, CAP|CAP_EXTERNAL_LED|(1<<21), 2, t);
+    assert!(s.meta_snapshot().alerts.focus_supported);
+    assert!(s.companion_alerts(link+1, 4, &[4;32], t+100).is_empty());
+    assert!(s.companion_alerts(link, 4, &[4;31], t+100).is_empty());
+    let e = s.companion_alerts(link, 4, &[4;32], t+105);
+    assert_eq!(sent_frames(&e)[0].1, [vec![CMD_MCRS, 7, 1], vec![4;32]].concat());
+    ack_writes(&mut s,&e,t+106);
+    s.on_frame(&[RESP_MCRS,7,1],t+107);
+    let e = s.companion_alerts(link,4,&[],t+110);
+    assert_eq!(sent_frames(&e)[0].1, [CMD_MCRS,7,1]);
+    ack_writes(&mut s,&e,t+111);
+    s.on_frame(&[RESP_MCRS,7,1],t+112);
+    assert!(s.meta_snapshot().alerts.report.is_none());
+    assert_eq!(s.meta_snapshot().alerts.phase,"");
+    s.disconnect(None,t+120);
+    let next = alerts_handshake(&mut s,CAP|CAP_EXTERNAL_LED,2,t+130);
+    assert!(!s.meta_snapshot().alerts.focus_supported);
+    assert!(s.companion_alerts(next,4,&[4;32],t+200).is_empty());
+}
+
+#[test]
+fn companion_reminder_waits_for_current_capability_and_verifies_write_by_readback() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut session = MeshSession::new("Reminder fixture");
+    let link = alerts_handshake(&mut session, CAP | CAP_EXTERNAL_LED | CAP_REMINDER, 2, t);
+    let response = |op, count: u16, durable| {
+        let [lo, hi] = count.to_le_bytes();
+        [RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, op, lo, hi, durable]
+    };
+    assert!(session.meta_snapshot().alerts.reminder_supported);
+    assert!(session.companion_alerts(link + 1, 5, &[], t + 90).is_empty());
+    assert!(session.companion_alerts(link, 6, &[15, 0], t + 90).is_empty());
+    let get = session.companion_alerts(link, 5, &[], t + 100);
+    assert_eq!(sent_frames(&get)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET]);
+    ack_writes(&mut session, &get, t + 100);
+    session.on_frame(&response(GET, 15, 1), t + 101);
+    assert_eq!(session.meta_snapshot().alerts.reminder_report.unwrap().minutes, 15);
+    assert!(session.companion_alerts(link, 6, &1441u16.to_le_bytes(), t + 105).is_empty());
+
+    for (expected, actual, durable, status) in [
+        (480u16, 480, 1, "saved"),
+        (30, 30, 0, "temporary"),
+        (0, 15, 1, "different"),
+        (0, 0, 1, "saved"),
+    ] {
+        let before = session.meta_snapshot().alerts.reminder_report;
+        let set = session.companion_alerts(link, 6, &expected.to_le_bytes(), t + 110);
+        let [lo, hi] = expected.to_le_bytes();
+        assert_eq!(sent_frames(&set)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, lo, hi]);
+        assert!(session.companion_alerts(link, 6, &[0, 0], t + 110).is_empty());
+        ack_writes(&mut session, &set, t + 110);
+        // A stale GET cannot complete SET, and SET's report is not evidence of persistence.
+        assert!(sent_frames(&session.on_frame(&response(GET, expected, 1), t + 111)).is_empty());
+        let get = session.on_frame(&response(SET, expected, 1), t + 112);
+        assert_eq!(sent_frames(&get)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET]);
+        assert_eq!(session.meta_snapshot().alerts.reminder_report, before);
+        ack_writes(&mut session, &get, t + 113);
+        session.on_frame(&response(GET, actual, durable), t + 114);
+        let alerts = session.meta_snapshot().alerts;
+        assert_eq!(alerts.reminder_phase, status);
+        let reminder = alerts.reminder_report.unwrap();
+        assert_eq!((reminder.minutes, reminder.durable), (actual, durable != 0));
+        assert!(alerts.report.is_none());
+    }
+
+    let get = session.companion_alerts(link, 5, &[], t + 150);
+    ack_writes(&mut session, &get, t + 150);
+    session.on_frame(&response(GET, 1441, 1), t + 151);
+    assert_eq!(session.meta_snapshot().alerts.reminder_phase, "unverified");
+    assert_eq!(session.meta_snapshot().alerts.reminder_report.unwrap().minutes, 0);
+    assert!(session.companion_alerts(link, 6, &[15, 0], t + 152).is_empty());
+    session.disconnect(None, t + 160);
+    let next = alerts_handshake(&mut session, CAP | CAP_EXTERNAL_LED, 2, t + 200);
+    assert!(!session.meta_snapshot().alerts.reminder_supported);
+    assert!(session.companion_alerts(link, 5, &[], t + 280).is_empty());
+    assert!(session.companion_alerts(next, 5, &[], t + 280).is_empty());
+}
+
+#[test]
+fn public_offline_repeat_does_not_change_standard_message_retrieval() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut session = MeshSession::new("Public offline repeat");
+    let link = alerts_handshake(&mut session, CAP | CAP_EXTERNAL_LED | (1 << 24), 2, t);
+    assert!(session.meta_snapshot().alerts.reminder_supported);
+
+    // Combined Refresh first reads the familiar alert profile and then reads 0x08.
+    let profile = session.companion_alerts(link, 7, &[], t + 100);
+    assert_eq!(sent_frames(&profile)[0].1, [CMD_MCRS, SUB, V2, GET]);
+    ack_writes(&mut session, &profile, t + 100);
+    let timer = session.on_frame(
+        &[RESP_MCRS, SUB, V2, GET, 15, 1, 2, 2, 0, 255, 255, 255, 255],
+        t + 101,
+    );
+    assert_eq!(sent_frames(&timer)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET]);
+    ack_writes(&mut session, &timer, t + 101);
+    session.on_frame(&[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET, 15, 0, 1], t + 102);
+    assert_eq!(session.meta_snapshot().alerts.reminder_report.unwrap().minutes, 15);
+
+    // A public timer-capable radio is still drained with the standard command, never 0x09.
+    let receive = session.on_frame(&[PUSH_MSG_WAITING], t + 103);
+    assert_eq!(sent_frames(&receive)[0].1, [CMD_SYNC_NEXT_MESSAGE]);
+    ack_writes(&mut session, &receive, t + 103);
+    let mut dm = ByteWriter::new();
+    dm.u8(RESP_CONTACT_MSG_RECV_V3)
+        .i8(20)
+        .u8(0)
+        .u8(0)
+        .bytes(&[0xAA; 6])
+        .u8(0)
+        .u8(TXT_TYPE_PLAIN)
+        .u32((t / 1000) as u32)
+        .string("Queued offline DM");
+    let next_message = session.on_frame(&dm.into_bytes(), t + 104);
+    assert_eq!(sent_frames(&next_message)[0].1, [CMD_SYNC_NEXT_MESSAGE]);
+    ack_writes(&mut session, &next_message, t + 104);
+    session.on_frame(&[RESP_NO_MORE_MESSAGES], t + 105);
+    let prefix = meshcore_session::prefix_conversation(&"aa".repeat(6));
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.messages[&prefix][0].text, "Queued offline DM");
+    assert_eq!(snapshot.unread.get(&prefix), Some(&1));
+
+    let set = session.companion_alerts(link, 6, &[2, 0], t + 106);
+    assert_eq!(sent_frames(&set)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0]);
+    ack_writes(&mut session, &set, t + 106);
+    session.on_frame(&[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET, 15, 0, 1], t + 107);
+    assert_eq!(session.meta_snapshot().alerts.reminder_phase, "busy");
+    let readback = session.on_frame(&[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0, 1], t + 108);
+    assert_eq!(sent_frames(&readback)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET]);
+    ack_writes(&mut session, &readback, t + 108);
+    session.on_frame(&[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET, 2, 0, 1], t + 109);
+    assert_eq!(session.meta_snapshot().alerts.reminder_phase, "saved");
+    assert_eq!(session.meta_snapshot().alerts.reminder_report.unwrap().minutes, 2);
+
+    session.disconnect(None, t + 110);
+    let stock = alerts_handshake(&mut session, CAP | CAP_EXTERNAL_LED | (1 << 23), 2, t + 120);
+    assert!(!session.meta_snapshot().alerts.reminder_supported);
+    assert!(session.meta_snapshot().alerts.reminder_report.is_none());
+    assert!(session.companion_alerts(link, 6, &[2, 0], t + 200).is_empty());
+    assert!(session.companion_alerts(stock, 5, &[], t + 200).is_empty());
+
+    session.disconnect(None, t + 210);
+    let no_profile = alerts_handshake(&mut session, CAP_OFFLINE_REPEAT, 2, t + 220);
+    assert!(!session.meta_snapshot().alerts.reminder_supported);
+    assert!(session.companion_alerts(no_profile, 5, &[], t + 300).is_empty());
+}
+
+#[test]
+fn tiny_preview_keeps_authoritative_form_and_cannot_overwrite_reconnected_link() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut s = MeshSession::new("Tiny command path");
+    let link = alerts_handshake(&mut s, CAP | CAP_EXTERNAL_LED | (1 << 20), 2, t);
+    let known = [2, 2, 2, 255, 255, 255, 255];
+    let tiny = [2, 2, 0, 255, 255, 255, 255];
+    let reply = |op, durable, profile: &[u8]| {
+        [vec![RESP_MCRS, SUB, V2, op, 15, durable], profile.to_vec()].concat()
+    };
+    let get = s.companion_alerts(link, GET, &[], t + 100);
+    ack_writes(&mut s, &get, t + 100);
+    s.on_frame(&reply(GET, 1, &known), t + 101);
+    let previous = s.meta_snapshot().alerts.report;
+    let preview = s.companion_alerts(link, TEST, &tiny, t + 105);
+    assert_eq!(sent_frames(&preview).len(), 1);
+    assert_eq!(sent_frames(&preview)[0].1, [0x70, 0x06, 0x02, 0x02, 2, 2, 0, 255, 255, 255, 255]);
+    assert!(s.companion_alerts(link, TEST, &tiny, t + 106).is_empty());
+    assert_eq!(s.meta_snapshot().alerts.report, previous);
+    ack_writes(&mut s, &preview, t + 107);
+    // Even if TEST returns an alternate profile or durability, the page must not remount.
+    assert!(sent_frames(&s.on_frame(&reply(TEST, 0, &tiny), t + 108)).is_empty());
+    let state = s.meta_snapshot().alerts;
+    assert_eq!(state.phase, "tested");
+    assert_eq!(state.report, previous);
+    // Failed TEST keeps the same report until a successful GET or changing radio.
+    let preview = s.companion_alerts(link, TEST, &tiny, t + 109);
+    ack_writes(&mut s, &preview, t + 109);
+    s.on_frame(&[RESP_ERR, 1], t + 110);
+    assert_eq!(s.meta_snapshot().alerts.phase, "unverified");
+    assert_eq!(s.meta_snapshot().alerts.report, previous);
+
+    s.disconnect(None, t + 120);
+    let next = alerts_handshake(&mut s, CAP | CAP_EXTERNAL_LED | (1 << 20), 2, t + 150);
+    assert_ne!(link, next);
+    assert!(s.meta_snapshot().alerts.report.is_none());
+    let get = s.companion_alerts(next, GET, &[], t + 240);
+    ack_writes(&mut s, &get, t + 240);
+    // An unsolicited delayed preview reply cannot be taken as this link's GET result.
+    s.on_frame(&reply(TEST, 1, &known), t + 241);
+    assert_eq!(s.meta_snapshot().alerts.phase, "busy");
+    assert!(s.meta_snapshot().alerts.report.is_none());
+    s.on_frame(&reply(GET, 1, &tiny), t + 242);
+    assert_eq!(s.meta_snapshot().alerts.report.unwrap().profile, tiny);
+}
+
+#[test]
+fn companion_settings_combined_controls_serialize_reads_and_partial_writes() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut s = MeshSession::new("Combined companion settings");
+    let link = alerts_handshake(&mut s, CAP | CAP_EXTERNAL_LED | CAP_REMINDER, 2, t);
+    let initial = [2, 2, 0, 255, 255, 255, 255];
+    let updated = [1, 2, 0, 255, 255, 255, 255];
+    let profile = |op, p: &[u8]| [vec![RESP_MCRS, SUB, V2, op, 15, 1], p.to_vec()].concat();
+    let reminder = |op, minutes| [RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, op, minutes, 0, 1];
+    let e = s.companion_alerts(link, 7, &[], t + 100);
+    assert_eq!(sent_frames(&e).len(), 1);
+    assert_eq!(sent_frames(&e)[0].1, [CMD_MCRS, SUB, V2, GET]);
+    assert_eq!(s.meta_snapshot().alerts.reminder_phase, "busy");
+    assert!(s.companion_alerts(link, 7, &[], t + 100).is_empty());
+    ack_writes(&mut s, &e, t + 100);
+    let e = s.on_frame(&profile(GET, &initial), t + 101);
+    assert_eq!(sent_frames(&e)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET]);
+    ack_writes(&mut s, &e, t + 101);
+    s.on_frame(&reminder(GET, 15), t + 102);
+    assert_eq!(s.meta_snapshot().alerts.reminder_report.unwrap().minutes, 15);
+    let invalid = [&[3][..], &updated, &[0xff, 0xff]].concat();
+    assert!(s.companion_alerts(link, 8, &invalid, t + 103).is_empty());
+    assert_eq!(s.meta_snapshot().alerts.report.unwrap().profile, initial);
+    let update = [&[3][..], &updated, &[2, 0]].concat();
+    let e = s.companion_alerts(link, 8, &update, t + 104);
+    assert_eq!(sent_frames(&e).len(), 1);
+    assert_eq!(sent_frames(&e)[0].1, [&[CMD_MCRS, SUB, V2, SET][..], &updated].concat());
+    assert_eq!(s.meta_snapshot().alerts.phase, "busy");
+    assert_eq!(s.meta_snapshot().alerts.reminder_phase, "busy");
+    ack_writes(&mut s, &e, t + 104);
+    let e = s.on_frame(&profile(SET, &updated), t + 105);
+    assert_eq!(sent_frames(&e)[0].1, [CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0]);
+    ack_writes(&mut s, &e, t + 105);
+    let e = s.on_frame(&[RESP_ERR, 1], t + 106);
+    assert_eq!(s.meta_snapshot().alerts.reminder_phase, "unverified");
+    assert_eq!(sent_frames(&e)[0].1, [CMD_MCRS, SUB, V2, GET]);
+    ack_writes(&mut s, &e, t + 106);
+    s.on_frame(&profile(GET, &updated), t + 107);
+    let solved = s.meta_snapshot().alerts;
+    assert_eq!(solved.phase, "saved");
+    assert_eq!(solved.report.unwrap().profile, updated);
+    assert_eq!(solved.reminder_report.unwrap().minutes, 15);
+    assert_eq!(solved.reminder_phase, "unverified");
+
+    let mut legacy = MeshSession::new("No reminder capability");
+    let link = alerts_handshake(&mut legacy, CAP | CAP_EXTERNAL_LED, 2, t);
+    let e = legacy.companion_alerts(link, 7, &[], t + 101);
+    ack_writes(&mut legacy, &e, t + 101);
+    assert!(sent_frames(&legacy.on_frame(&profile(GET, &initial), t + 102)).is_empty());
+    assert!(legacy.companion_alerts(link, 8, &update, t + 103).is_empty());
+}
+
+#[test]
+fn companion_settings_do_not_probe_stock_or_resume_abandoned_writes_on_reconnect() {
+    use meshcore_protocol::alerts::*;
+    let t = 1_730_040_000_000;
+    let mut stock = MeshSession::new("Stock Native");
+    complete_handshake(&mut stock, t);
+    let no_feature = stock.meta_snapshot().alerts;
+    assert_eq!(no_feature.discovery, "unsupported");
+    assert!(sent_frames(&stock.companion_alerts(no_feature.link, 7, &[], t + 90)).is_empty());
+    assert!(sent_frames(&stock.companion_alerts(no_feature.link, 8, &[2, 2, 0], t + 91)).is_empty());
+
+    let mut s = MeshSession::new("Native alerts");
+    let link = alerts_handshake(&mut s, CAP | CAP_EXTERNAL_LED | CAP_REMINDER, 2, t);
+    let initial = [2, 2, 0, 255, 255, 255, 255];
+    let updated = [1, 2, 0, 255, 255, 255, 255];
+    let reply = |op, p: &[u8]| [vec![RESP_MCRS, SUB, V2, op, 15, 1], p.to_vec()].concat();
+    let get = s.companion_alerts(link, 7, &[], t + 100);
+    ack_writes(&mut s, &get, t + 100);
+    let timer_get = s.on_frame(&reply(GET, &initial), t + 101);
+    ack_writes(&mut s, &timer_get, t + 101);
+    s.on_frame(&[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET, 15, 0, 1], t + 102);
+    let input = [&[3][..], &updated, &[2, 0]].concat();
+    let set = s.companion_alerts(link, 8, &input, t + 103);
+    assert_eq!(sent_frames(&set).len(), 1);
+    assert_eq!(s.meta_snapshot().alerts.reminder_phase, "busy");
+    ack_writes(&mut s, &set, t + 103);
+    s.disconnect(None, t + 104);
+
+    let new_link = alerts_handshake(&mut s, CAP | CAP_EXTERNAL_LED, 2, t + 200);
+    assert_ne!(link, new_link);
+    assert!(sent_frames(&s.companion_alerts(link, 8, &input, t + 300)).is_empty());
+    assert!(s.meta_snapshot().alerts.report.is_none());
+    assert!(!s.meta_snapshot().alerts.reminder_supported);
+    let get = s.companion_alerts(new_link, 7, &[], t + 301);
+    ack_writes(&mut s, &get, t + 301);
+    assert!(sent_frames(&s.on_frame(&reply(SET, &updated), t + 302)).is_empty());
+    assert_eq!(s.meta_snapshot().alerts.phase, "busy");
+    assert!(s.meta_snapshot().alerts.report.is_none());
+    let done = s.on_frame(&reply(GET, &initial), t + 303);
+    assert!(sent_frames(&done).is_empty());
+    let live = s.meta_snapshot().alerts;
+    assert_eq!(live.phase, "loaded");
+    assert_eq!(live.report.unwrap().profile, initial);
+}
+
+#[test]
+fn public_alert_wiring_negotiates_external_led_only_on_known_d320_profiles() {
+    use meshcore_protocol::{alerts::*, mcrs::*};
+    let t = 1_730_040_000_000;
+    let caps = CAP | CAP_EXTERNAL_LED | CAP_OFFLINE_REPEAT;
+    for (board, bits, schema, outputs) in [
+        (BOARD_HELTEC_V4, caps, V2, 15),
+        (BOARD_HELTEC_V3, caps, V2, 15),
+        (BOARD_XIAO_C6, caps, V2, 15),
+        (BOARD_T_ECHO, caps, V2, 15),
+        (BOARD_PRO_MICRO, caps, V2, 15),
+        (BOARD_HELTEC_T114, caps, V2, 15),
+        (BOARD_T3S3, caps, V2, 15),
+        (BOARD_HELTEC_T096, CAP | CAP_EXTERNAL_LED, V2, 15),
+        (BOARD_HELTEC_T114, CAP | CAP_EXTERNAL_LED, V1, 7),
+        (BOARD_HELTEC_MESH_POCKET, CAP | CAP_OFFLINE_REPEAT, V1, 7),
+        (BOARD_HELTEC_PAPER, CAP, V1, 1),
+    ] {
+        let mut session = MeshSession::new("Wiring negotiation");
+        let link = alerts_board_handshake(&mut session, bits, 2, board, t);
+        let get = session.companion_alerts(link, GET, &[], t + 90);
+        assert_eq!(sent_frames(&get)[0].1, [CMD_MCRS, SUB, schema, GET], "board {board}");
+        ack_writes(&mut session, &get, t + 90);
+        session.on_frame(&[
+            RESP_MCRS, SUB, schema, GET, outputs, 1, 0, 0, 0, 255, 255, 255, 255
+        ], t + 91);
+        assert_eq!(session.meta_snapshot().alerts.report.unwrap().outputs, outputs, "board {board}");
+    }
+}
+
+#[test]
+fn d320_ble_device_query_truncation_still_discovers_companion_alerts() {
+    use meshcore_protocol::{alerts::*, mcrs::*};
+    let t = 1_730_040_000_000;
+    let version = "ommesh-fw D320LBTW-rs";
+    let mut session = MeshSession::new("D320 T096 Bluetooth");
+    let link = alerts_board_handshake_with_version(&mut session, CAP | CAP_EXTERNAL_LED | CAP_OFFLINE_REPEAT,
+        ROLE_COMPANION, BOARD_HELTEC_T096, version, t);
+    let meta = session.meta_snapshot();
+    assert_eq!(meta.device_info.unwrap().firmware_version, "ommesh-fw D320LBTW-r");
+    assert_eq!(meta.alerts.discovery, "supported");
+    let info = meta.mcrs.unwrap();
+    assert_eq!(info.board, BOARD_HELTEC_T096);
+    assert_eq!(info.role, ROLE_COMPANION);
+    assert_eq!(info.product_version, "ommesh-fw D");
+    let get = session.companion_alerts(link, GET, &[], t+90);
+    assert_eq!(sent_frames(&get)[0].1, [CMD_MCRS, SUB, V2, GET]);
+    ack_writes(&mut session, &get, t+90);
+    session.on_frame(&[RESP_MCRS, SUB, V2, GET, 15, 1, 0, 0, 0, 255, 255, 255, 255], t+91);
+    assert_eq!(session.meta_snapshot().alerts.report.unwrap().outputs, 15);
+
+    for (caps, role, board) in [
+        (0, ROLE_COMPANION, BOARD_HELTEC_T096),
+        (CAP, ROLE_REPEATER, BOARD_HELTEC_T096),
+        (CAP, ROLE_COMPANION, 255),
+    ] {
+        let mut session = MeshSession::new("Unauthorised alert features");
+        let link = alerts_board_handshake_with_version(&mut session, caps, role, board, version, t);
+        assert!(session.meta_snapshot().mcrs.is_some());
+        assert_eq!(session.meta_snapshot().alerts.discovery, "unsupported");
+        assert!(session.companion_alerts(link, SET, &[0;7], t+90).is_empty());
+    }
+    let mut stock = MeshSession::new("Original firmware");
+    let _ = alerts_board_handshake_with_version(&mut stock, 0, ROLE_COMPANION,
+        BOARD_HELTEC_T096, "MeshCore v1.19", t);
+    assert!(stock.meta_snapshot().mcrs.is_none());
+    assert_eq!(stock.meta_snapshot().alerts.discovery, "unsupported");
+}

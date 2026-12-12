@@ -165,6 +165,9 @@ pub enum AcceptRule {
     ContactKey(Vec<u8>),
     ChannelIndex(u8),
     McrsSub(u8),
+    AlertOp(u8), // v1 serialized request specs remain valid
+    VersionedAlertOp { schema: u8, op: u8 },
+    ReminderOp(u8),
 }
 
 impl AcceptRule {
@@ -183,6 +186,12 @@ impl AcceptRule {
             AcceptRule::ChannelIndex(idx) => {
                 matches!(frame, Frame::ChannelInfo { index, .. } if index == idx)
             }
+            AcceptRule::AlertOp(op) => matches!(frame, Frame::Mcrs { payload, .. }
+                if payload.starts_with(&[meshcore_protocol::alerts::SUB, meshcore_protocol::alerts::V1, *op])),
+            AcceptRule::VersionedAlertOp { schema, op } => matches!(frame, Frame::Mcrs { payload, .. }
+                if payload.starts_with(&[meshcore_protocol::alerts::SUB, *schema, *op])),
+            AcceptRule::ReminderOp(op) => matches!(frame, Frame::Mcrs { payload, .. }
+                if payload.starts_with(&[meshcore_protocol::alerts::REMINDER_SUB, meshcore_protocol::alerts::REMINDER_SCHEMA, *op])),
             AcceptRule::McrsSub(expected) => {
                 matches!(frame, Frame::Mcrs { sub, .. } if sub == expected)
             }
@@ -798,7 +807,12 @@ impl MeshCoreClient {
             name: "mcrs".into(),
             bytes: commands::mcrs_command(sub, payload),
             expect: Some(vec![FrameKind::Mcrs]),
-            accepts: AcceptRule::McrsSub(sub),
+            accepts: match (sub, payload) {
+                (meshcore_protocol::alerts::SUB, Some([meshcore_protocol::alerts::V1, op, ..])) => AcceptRule::AlertOp(*op),
+                (meshcore_protocol::alerts::SUB, Some([schema, op, ..])) => AcceptRule::VersionedAlertOp { schema: *schema, op: *op },
+                (meshcore_protocol::alerts::REMINDER_SUB, Some([meshcore_protocol::alerts::REMINDER_SCHEMA, op, ..])) if *op <= 1 => AcceptRule::ReminderOp(*op),
+                _ => AcceptRule::McrsSub(sub),
+            },
             cut_by: None,
             stream_until: None,
             timeout_ms: None,

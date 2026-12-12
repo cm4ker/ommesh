@@ -293,11 +293,13 @@ class BleRelayServer {
     }
 
     /** Feeds an inbound frame from the physical MeshCore radio into the Rust relay mux. */
-    fun onRadioFrame(frame: ByteArray) {
+    fun onRadioFrame(frame: ByteArray, stillCurrent: () -> Boolean = { true }) {
         if (frame.isEmpty()) return
         val copy = frame.clone()
         runOnMain {
-            if (!radioAttached) return@runOnMain
+            // The BLE callback can post to main immediately before this mux is attached to a
+            // different transport. Recheck its source when the posted frame is delivered.
+            if (!radioAttached || !stillCurrent()) return@runOnMain
             val r = core ?: return@runOnMain
             runEffects(r.fromRadio(copy))
         }

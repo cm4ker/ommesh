@@ -543,7 +543,7 @@ internal fun radioPageIcon(page: SettingsSubPage): ImageVector = when (page) {
     SettingsSubPage.KEY -> OmmeshIcons.Key
     SettingsSubPage.PIN -> OmmeshIcons.Bluetooth
     SettingsSubPage.WIFI -> OmmeshIcons.Wifi
-    SettingsSubPage.NOTIFICATIONS -> OmmeshIcons.Bell
+    SettingsSubPage.COMPANION_ALERTS, SettingsSubPage.NOTIFICATIONS -> OmmeshIcons.Bell
     SettingsSubPage.QUIET -> OmmeshIcons.Moon
     SettingsSubPage.SOUND,
     SettingsSubPage.SOUND_DIRECT,
@@ -625,6 +625,7 @@ val SETTINGS_INDEX: List<SettingIndexEntry> = listOf(
     SettingIndexEntry("name", SettingsSubPage.NAME, "radio.titles.name", listOf("radio.search.words.name")),
     SettingIndexEntry("name.field", SettingsSubPage.NAME, "radio.name.name", listOf("radio.search.words.name")),
 
+    SettingIndexEntry("companionAlerts", SettingsSubPage.COMPANION_ALERTS, "radio.titles.companionAlerts", listOf("radio.search.words.notifications", "radio.titles.sound")),
     SettingIndexEntry("frequency", SettingsSubPage.FREQUENCY, "radio.titles.frequency", listOf("radio.search.words.frequency", "radio.search.words.preset")),
     SettingIndexEntry("frequency.preset", SettingsSubPage.FREQUENCY, "radio.frequency.preset", listOf("radio.search.words.preset")),
     SettingIndexEntry("frequency.freq", SettingsSubPage.FREQUENCY, "radio.frequency.frequency", listOf("radio.search.words.frequency")),

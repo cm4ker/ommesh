@@ -19,3 +19,5 @@ pub mod peer;
 pub mod push;
 pub mod reaction;
 pub mod region;
+
+pub mod alerts;

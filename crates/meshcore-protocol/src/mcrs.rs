@@ -94,6 +94,19 @@ pub fn is_meshcore_rs_version(firmware_version: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// DEVICE_QUERY stores the product version in a fixed 20-byte field. Long
+/// ommesh-fw local build names can fill it before the complete "-rs" marker.
+/// This only permits a read-only INFO probe; the returned capabilities still
+/// control which extension commands the client may use.
+pub fn should_probe_mcrs_info(firmware_version: &str) -> bool {
+    is_meshcore_rs_version(Some(firmware_version))
+        || (firmware_version.len() == 20
+            && firmware_version.strip_prefix("ommesh-fw ").is_some_and(|version| {
+                version.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                    && version.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
+            }))
+}
+
 pub fn has_mcrs_version(info: Option<&McrsInfo>, min_version: u8) -> bool {
     info.map(|i| i.version >= min_version).unwrap_or(false)
 }

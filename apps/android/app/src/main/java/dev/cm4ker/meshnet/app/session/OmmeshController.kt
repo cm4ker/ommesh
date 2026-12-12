@@ -78,7 +78,6 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -368,7 +367,7 @@ class OmmeshController(
     }
     @Volatile private var sessionRef: Session? = null
 
-    private var transport: RadioTransport? = null
+    @Volatile private var transport: RadioTransport? = null
     @Volatile private var muxedBleTransport: RadioTransport? = null
     private val timers = mutableMapOf<ULong, Runnable>()
     private var bleScanStopRunnable: Runnable? = null
@@ -414,7 +413,7 @@ class OmmeshController(
     private var lastSavedSelfName: String? = null
     private var directShareDirty = false
 
-    private val pendingFrames = ConcurrentLinkedQueue<ByteArray>()
+    private val pendingFrames = LinkFrameQueue<RadioTransport>()
     private val drainScheduled = AtomicBoolean(false)
 
     private val convFlows = ConcurrentHashMap<String, MutableStateFlow<ChunkedMessageList>>()
@@ -1172,6 +1171,43 @@ class OmmeshController(
         if (eligible) reconnectNowOnWorker()
     }
 
+    private var alertFocusLink = 0L
+    private var alertFocusPeer: String? = null
+    private val renewAlertFocus = Runnable { syncAlertFocusOnWorker(force = true) }
+
+    /** This focus lease suppresses only the buzzer for one matching peer.
+     * Firmware keeps responsibility for RX notifications when the app is absent. */
+    private fun hasPhysicalBleForAlertFocus(): Boolean =
+        (wantedTarget as? ConnectTarget.Ble)?.isRelay == false &&
+            transport != null && muxedBleTransport === transport
+
+    private fun syncAlertFocusOnWorker(force: Boolean = false) {
+        val alerts = cachedMeta.companionAlerts
+        val link = alerts.link.takeIf {
+            alerts.focusSupported && cachedMeta.status == SessionStatus.READY &&
+                hasPhysicalBleForAlertFocus()
+        } ?: 0L
+        val key = viewedConversation?.takeIf { it.startsWith("c:") }?.substring(2)
+            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c.lowercaseChar() in 'a'..'f' } }
+            ?.takeIf { _isAppForeground.value && link != 0L }
+        if (link != alertFocusLink) {
+            sessionHandler.removeCallbacks(renewAlertFocus)
+            alertFocusLink = link
+            alertFocusPeer = null
+        }
+        if (key == null && alertFocusPeer == null) return
+        if (!force && key == alertFocusPeer) return
+        sessionHandler.removeCallbacks(renewAlertFocus)
+        val s = sessionRef ?: return
+        alertFocusPeer = key
+        val bytes = key?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray() ?: byteArrayOf()
+        executeOnWorker(s.companionAlerts(link.toUInt(), 4u, bytes, System.currentTimeMillis()))
+        if (key != null) {
+            sessionHandler.removeCallbacks(renewAlertFocus)
+            sessionHandler.postDelayed(renewAlertFocus, 5_000L)
+        }
+    }
+
     fun onAppForeground() {
         val wasForeground = _isAppForeground.value
         _isAppForeground.value = true
@@ -1188,6 +1224,7 @@ class OmmeshController(
                 syncMessagesOnWorker()
                 syncPeerDataOnWorker()
             }
+            syncAlertFocusOnWorker()
             if (_linkState.value.needsBluetoothPermission) {
                 resumeAfterBlePermissionOnWorker()
             } else if (_linkState.value.dropped && retryRunnable != null) {
@@ -1207,6 +1244,7 @@ class OmmeshController(
                 executeOnWorker(s.setViewing(null, false))
                 s.flushDb().takeIf { it.isNotEmpty() }?.let { executeOnWorker(it) }
             }
+            syncAlertFocusOnWorker()
             writeLogsToDiskOnWorker(logsNow)
         }
     }
@@ -1550,20 +1588,18 @@ class OmmeshController(
         openTimeoutRunnable = timeoutRunnable
         sessionHandler.postDelayed(timeoutRunnable, ReconnectPolicy.OPEN_TIMEOUT_MS)
 
-        fun enqueueInboundFrame(expectedTransport: RadioTransport, frame: ByteArray) {
-            if (frame.isNotEmpty() && (frame[0].toInt() and 0xFF) == PUSH_CONTACTS_FULL_BYTE) {
-                _contactsFull.value = true
-            }
-            pendingFrames.add(frame)
-            if (drainScheduled.compareAndSet(false, true)) {
-                sessionHandler.post { drainFramesOnWorker(expectedTransport) }
-            }
+        val isCurrentTransport = { transport === next && connectAttemptSeq.get() == attemptId }
+        fun enqueueInboundFrame(frame: ByteArray) {
+            if (!isCurrentTransport()) return
+            pendingFrames.add(next, attemptId, frame)
+            scheduleFrameDrain()
         }
 
         val useBleMux = target is ConnectTarget.Ble && !target.isRelay && BleRelayServer.shared.canAttachSlot(slotId)
 
         next.start(
-            onConnected = {
+            onConnected = connected@{
+                if (!isCurrentTransport()) return@connected
                 // Attach the Rust relay mux synchronously on main BEFORE posting session.connect()
                 // so no inbound BLE radio frame can race ahead of core.radioUp().
                 if (useBleMux && target is ConnectTarget.Ble && BleRelayServer.shared.canAttachSlot(slotId)) {
@@ -1578,7 +1614,7 @@ class OmmeshController(
                         onSendToRadio = next::writeFrame,
                         onPageFrame = { pageFrame ->
                             if (muxedBleTransport === next) {
-                                enqueueInboundFrame(next, pageFrame)
+                                enqueueInboundFrame(pageFrame)
                             }
                         },
                         onPageWriteDone = { writeId, ok, err ->
@@ -1620,11 +1656,12 @@ class OmmeshController(
                     }
                 }
             },
-            onFrame = { frame ->
+            onFrame = frame@{ frame ->
+                if (!isCurrentTransport()) return@frame
                 if (muxedBleTransport === next) {
-                    BleRelayServer.shared.onRadioFrame(frame)
+                    BleRelayServer.shared.onRadioFrame(frame, isCurrentTransport)
                 } else {
-                    enqueueInboundFrame(next, frame)
+                    enqueueInboundFrame(frame)
                 }
             },
             onClosed = { reason ->
@@ -1824,13 +1861,33 @@ class OmmeshController(
         return true
     }
 
+    private fun scheduleFrameDrain() {
+        if (!drainScheduled.compareAndSet(false, true)) return
+        sessionHandler.post {
+            val active = transport
+            if (active == null) {
+                // Inactive callbacks can race disconnect. Do not let a stale scheduled
+                // drain own the wakeup flag after the next link appears.
+                drainScheduled.set(false)
+            } else {
+                drainFramesOnWorker(active)
+            }
+        }
+    }
+
     private fun drainFramesOnWorker(expectedTransport: RadioTransport, reschedule: Boolean = true) {
         // Old drains may still be posted during teardown. The new connection owns
         // its queue and scheduling flag; teardown already discarded the old frames.
         if (transport !== expectedTransport) return
         drainScheduled.set(false)
-        val first = pendingFrames.poll() ?: return
-        val second = pendingFrames.poll()
+        val epoch = connectAttemptSeq.get()
+        fun poll(): ByteArray? = pendingFrames.poll(expectedTransport, epoch)?.also { frame ->
+            if (frame.isNotEmpty() && (frame[0].toInt() and 0xFF) == PUSH_CONTACTS_FULL_BYTE) {
+                _contactsFull.value = true
+            }
+        }
+        val first = poll() ?: return
+        val second = poll()
         val now = System.currentTimeMillis()
         if (second == null) {
             if (handleInboundSelfInfoSwitchOnWorker(listOf(first), expectedTransport, now)) {
@@ -1842,7 +1899,7 @@ class OmmeshController(
             batch.add(first)
             batch.add(second)
             while (batch.size < FRAME_BATCH_MAX) {
-                val next = pendingFrames.poll() ?: break
+                val next = poll() ?: break
                 batch.add(next)
             }
             if (handleInboundSelfInfoSwitchOnWorker(batch, expectedTransport, now)) {
@@ -1850,9 +1907,7 @@ class OmmeshController(
             }
             executeOnWorker(requireSession().fromRadioBatch(batch, now))
         }
-        if (reschedule && pendingFrames.isNotEmpty() && drainScheduled.compareAndSet(false, true)) {
-            sessionHandler.post { drainFramesOnWorker(expectedTransport) }
-        }
+        if (reschedule && pendingFrames.isNotEmpty()) scheduleFrameDrain()
     }
 
     fun disconnect(reason: String? = null) {
@@ -1903,6 +1958,7 @@ class OmmeshController(
             viewedConversation = conversationId?.takeIf { it.isNotBlank() }
             viewedAtBottom = viewedConversation != null
             executeOnWorker(requireSession().focus(conversationId))
+            syncAlertFocusOnWorker()
         }
     }
 
@@ -1920,6 +1976,7 @@ class OmmeshController(
             viewedAtBottom = normalized != null && atBottom
             val active = if (_isAppForeground.value) normalized else null
             executeOnWorker(requireSession().setViewing(active, active != null && atBottom))
+            syncAlertFocusOnWorker()
         }
     }
 
@@ -2656,6 +2713,12 @@ class OmmeshController(
         appendLog("Смена имени узла: $name")
         sessionHandler.post {
             executeOnWorker(requireSession().setAdvertName(name, System.currentTimeMillis()))
+        }
+    }
+
+    fun companionAlerts(link: Long, op: Int, draft: ByteArray = byteArrayOf()) {
+        sessionHandler.post {
+            executeOnWorker(requireSession().companionAlerts(link.toUInt(), op.toUByte(), draft, System.currentTimeMillis()))
         }
     }
 
@@ -3977,6 +4040,14 @@ class OmmeshController(
         dirtyConversations.clear()
 
         _snapshot.value = next
+
+        if ((next.companionAlerts.focusSupported && next.status == SessionStatus.READY &&
+                next.companionAlerts.link != alertFocusLink && hasPhysicalBleForAlertFocus()) ||
+            ((!next.companionAlerts.focusSupported || next.status != SessionStatus.READY || !hasPhysicalBleForAlertFocus()) && alertFocusLink != 0L)
+        ) {
+            // Avoid re-entering the session while it is publishing a snapshot.
+            sessionHandler.post { syncAlertFocusOnWorker() }
+        }
 
         if (prevStatus != SessionStatus.READY && next.status == SessionStatus.READY) {
             onEnteredReadyOnWorker(next)

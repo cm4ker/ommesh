@@ -27,7 +27,7 @@ use meshcore_protocol::{
     group::{group_data_payload, group_text_payload, heard_group_text_payload, relays_audible},
     lpp::{LppReading, LPP_CHANNEL_SELF},
     mcrs::{
-        encode_send_peer_data_body, has_mcrs_cap, is_meshcore_rs_version, read_mcrs_info,
+        encode_send_peer_data_body, has_mcrs_cap, read_mcrs_info, should_probe_mcrs_info,
         read_peer_data_frame, read_peer_data_sent, McrsInfo, CAP_PEER_DATA, SUB_INFO,
         SUB_PEER_DATA_WAITING, SUB_SEND_PEER_DATA, SUB_SYNC_PEER_DATA,
     },
@@ -63,6 +63,10 @@ use crate::peer_data_guard::{
 use crate::routing_engine::{
     RoutingCmd, RoutingCtx, RoutingEngine, RoutingStats, RoutingTimerToken,
 };
+
+#[path = "companion_alerts.rs"]
+mod companion_alerts;
+pub use companion_alerts::AlertStatus;
 
 pub fn contact_conversation(key_hex: &str) -> String {
     format!("c:{}", key_hex.to_ascii_lowercase())
@@ -592,6 +596,8 @@ pub struct RegionSurveySnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaSnapshot {
+    #[serde(default, skip_deserializing)]
+    pub alerts: AlertStatus,
     /// Live response generations, not saved acknowledgements or device capabilities.
     #[serde(default, skip_deserializing)]
     pub radio_self_reads: u64,
@@ -703,6 +709,7 @@ pub struct MetaSnapshot {
 impl Default for MetaSnapshot {
     fn default() -> Self {
         Self {
+            alerts: Default::default(),
             radio_self_reads: 0,
             radio_device_reads: 0,
             status: SessionStatus::Disconnected,
@@ -1306,6 +1313,8 @@ enum PendingOp {
     RegionSurveyAnonReq { key: String },
     RegionSurveyRestoreRoute,
     GetMcrsInfo,
+    CompanionAlerts { link: u32, op:u8, expected: Option<[u8;7]> },
+    CompanionReminder { link: u32, op: u8, expected: Option<u16> },
     SyncPeerData,
     SendPeerData {
         packet_id: String,
@@ -1550,6 +1559,7 @@ fn claim_ack(owners: &mut AckOwners, tag: u32, active_peer_matches: usize) -> Ac
 }
 
 pub struct MeshSession {
+    alerts: AlertStatus,
     radio_self_reads: u64,
     radio_device_reads: u64,
     app_name: String,
@@ -1669,6 +1679,7 @@ pub struct MeshSession {
 impl MeshSession {
     pub fn new(app_name: impl Into<String>) -> Self {
         Self {
+            alerts: Default::default(),
             radio_self_reads: 0,
             radio_device_reads: 0,
             app_name: app_name.into(),
@@ -1855,6 +1866,7 @@ impl MeshSession {
     }
 
     pub fn restore(&mut self, snapshot: SessionSnapshot) {
+        self.alerts = Default::default();
         self.verified_channels.clear();
         self.self_info = snapshot.self_info;
         if let Some(ref si) = self.self_info {
@@ -2053,6 +2065,7 @@ impl MeshSession {
         let channels: Vec<ChannelRecord> = self.channels.values().cloned().collect();
         let (unread_reaction_counts, unread_reaction_msg_ids) = self.compute_unread_reactions();
         MetaSnapshot {
+            alerts: self.alerts.clone(),
             radio_self_reads: self.radio_self_reads,
             radio_device_reads: self.radio_device_reads,
             status: self.status,
@@ -2192,6 +2205,7 @@ impl MeshSession {
         self.remote_active = None;
         self.remote_timer_id = None;
         self.mcrs = None;
+        self.alerts = Default::default();
         self.flood_region_loaded = false;
         self.cleared_temp_flood_scope = false;
         self.active_region_survey = None;
@@ -2272,6 +2286,7 @@ impl MeshSession {
         self.remote_active = None;
         self.remote_timer_id = None;
         self.mcrs = None;
+        self.alerts = Default::default();
         self.flood_region_loaded = false;
         self.cleared_temp_flood_scope = false;
         self.active_region_survey = None;
@@ -2373,6 +2388,7 @@ impl MeshSession {
         self.self_info = None;
         self.device_info = None;
         self.mcrs = None;
+        self.alerts = Default::default();
         self.battery = None;
         self.contacts.clear();
         self.channels.clear();
@@ -7671,6 +7687,7 @@ impl MeshSession {
         match op {
             PendingOp::AppStart => {
                 if let Some(Frame::SelfInfo { info }) = frames.into_iter().next() {
+                    self.alerts_link_started();
                     let rec = SelfInfoRecord::from(&info);
                     let pk = rec.public_key.clone();
                     self.self_info = Some(rec);
@@ -7687,7 +7704,8 @@ impl MeshSession {
             PendingOp::DeviceQuery => {
                 if let Some(Frame::DeviceInfo { info }) = frames.into_iter().next() {
                     let max_channels = info.max_channels.clamp(1, 64);
-                    let is_mcrs = is_meshcore_rs_version(Some(&info.firmware_version));
+                    let is_mcrs = should_probe_mcrs_info(&info.firmware_version);
+                    if !is_mcrs { self.alerts_discovered(None); }
                     self.device_info = Some(info);
                     if is_mcrs {
                         if let Some(client) = self.client.as_mut() {
@@ -8805,10 +8823,13 @@ impl MeshSession {
                 }
                 (false, false)
             }
+            PendingOp::CompanionAlerts {link,op,expected} => self.finish_alert_op(link,op,expected,frames,now_ms,out),
+            PendingOp::CompanionReminder { link, op, expected } => self.finish_reminder_op(link, op, expected, frames, now_ms, out),
             PendingOp::GetMcrsInfo => {
                 if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
                     if let Some(info) = read_mcrs_info(&payload) {
                         let supports_pd = has_mcrs_cap(Some(&info), CAP_PEER_DATA);
+                        self.alerts_discovered(Some(&info));
                         self.mcrs = Some(info);
                         if supports_pd && !self.draining_peer_data {
                             self.draining_peer_data = true;
@@ -8817,7 +8838,8 @@ impl MeshSession {
                         return (true, true);
                     }
                 }
-                (false, false)
+                self.alerts_discovery_failed();
+                (true, false)
             }
             PendingOp::SyncPeerData => {
                 if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
@@ -8897,7 +8919,8 @@ impl MeshSession {
             }
             PendingOp::ResyncDevice => {
                 if let Some(Frame::DeviceInfo { info }) = frames.into_iter().next() {
-                    let is_mcrs = is_meshcore_rs_version(Some(&info.firmware_version));
+                    let is_mcrs = should_probe_mcrs_info(&info.firmware_version);
+                    if !is_mcrs { self.alerts_discovered(None); }
                     let has_repeat = info.repeat_enabled.is_some();
                     let fw = info.firmware_ver_code;
                     self.device_info = Some(info);
@@ -9155,6 +9178,7 @@ impl MeshSession {
                 (true, false)
             }
             PendingOp::DeviceQuery => {
+                self.alerts_discovery_failed();
                 // Older firmware may not answer deviceQuery; continue syncing with default channels.
                 self.enqueue_channels_and_sync(DEFAULT_MAX_CHANNELS, now_ms, out);
                 if self.status == SessionStatus::Syncing
@@ -9348,7 +9372,9 @@ impl MeshSession {
                 );
                 (false, false)
             }
-            PendingOp::GetMcrsInfo => (false, false),
+            PendingOp::CompanionAlerts{link,..} => self.fail_alert_op(link),
+            PendingOp::CompanionReminder { link, .. } => self.fail_reminder_op(link),
+            PendingOp::GetMcrsInfo => { self.alerts_discovery_failed(); (true,false) },
             PendingOp::GetDefaultFloodScope => {
                 self.flood_region = None;
                 self.flood_region_loaded = false;

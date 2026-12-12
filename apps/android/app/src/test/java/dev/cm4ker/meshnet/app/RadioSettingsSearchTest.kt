@@ -74,8 +74,9 @@ class RadioSettingsSearchTest {
     )
 
     @Test
-    fun settingsSubPageCoversAll37WebPages() {
-        assertEquals(37, SettingsSubPage.entries.size)
+    fun settingsSubPageCoversWebPagesAndNativeCompanionAlerts() {
+        assertEquals(37, SettingsSubPage.entries.count { it != SettingsSubPage.COMPANION_ALERTS })
+        assertTrue(SettingsSubPage.COMPANION_ALERTS in SettingsSubPage.entries)
         for (page in SettingsSubPage.entries) {
             assertTrue("titleKey blank for $page", page.titleKey.isNotBlank())
         }

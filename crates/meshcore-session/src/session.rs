@@ -1152,8 +1152,9 @@ enum QuietCliKind {
     WifiSetSsid { ssid: String, password: String },
     WifiSetPwd { ssid: String },
     WifiSetEnabled { on: bool },
-    TzGet { target_hours: i32 },
-    TzSet { target_hours: i32 },
+    TzGet { phone_offset_min: i32 },
+    TzSet { target_min: i32 },
+    TzVerify { target_min: i32 },
     AlertGet { link: u32 },
     AlertSet {
         link: u32,
@@ -5618,15 +5619,19 @@ impl MeshSession {
         out
     }
 
-    /// Syncs the radio's screen timezone offset (`tz.offset`, whole hours -12..=+14, MeshCore 1.18)
-    /// when it differs from `tz_offset_min` (e.g. +360 for UTC+6).
+    /// Syncs the radio's screen timezone (not its UTC clock). Fractional-capable
+    /// radios use quarter hours; legacy integer replies retain whole-hour rounding.
     pub fn sync_time_zone(&mut self, tz_offset_min: i32, now_ms: i64) -> Vec<SessionEffect> {
         let mut out = Vec::new();
         if !self.has_own_cli() {
             return out;
         }
-        let target_hours = ((tz_offset_min as f64 / 60.0).round() as i32).clamp(-12, 14);
-        self.enqueue_quiet_cli("get tz.offset", QuietCliKind::TzGet { target_hours }, now_ms, &mut out);
+        self.enqueue_quiet_cli(
+            "get tz.offset",
+            QuietCliKind::TzGet { phone_offset_min: tz_offset_min.clamp(-720, 840) },
+            now_ms,
+            &mut out,
+        );
         out
     }
 
@@ -12188,29 +12193,33 @@ impl MeshSession {
                 }
                 (false, false)
             }
-            QuietCliKind::TzGet { target_hours } => {
-                if let Some(raw) = reply {
-                    let val = extract_cli_value(&raw);
-                    if let Ok(theirs) = val.parse::<i32>() {
-                        if theirs != target_hours {
-                            let cmd = format!("set tz.offset {target_hours}");
-                            self.enqueue_quiet_cli(
-                                &cmd,
-                                QuietCliKind::TzSet { target_hours },
-                                now_ms,
-                                out,
-                            );
-                        }
+            QuietCliKind::TzGet { phone_offset_min } => {
+                if let Some((current_min, supports_quarters)) = reply.as_deref().and_then(parse_timezone_reply) {
+                    let step = if supports_quarters { 15 } else { 60 };
+                    let target_min = ((f64::from(phone_offset_min) / f64::from(step)).round() as i32) * step;
+                    if current_min != target_min {
+                        let cmd = format!("set tz.offset {}", format_timezone_hours(target_min));
+                        self.enqueue_quiet_cli(&cmd, QuietCliKind::TzSet { target_min }, now_ms, out);
                     }
                 }
                 (false, false)
             }
-            QuietCliKind::TzSet { target_hours } => {
-                if reply.is_some() {
-                    out.push(SessionEffect::Log {
-                        line: format!("radio time zone set to {target_hours} h"),
-                    });
+            QuietCliKind::TzSet { target_min } => {
+                if reply.as_deref().is_some_and(|raw| extract_cli_value(raw).eq_ignore_ascii_case("OK")) {
+                    self.enqueue_quiet_cli("get tz.offset", QuietCliKind::TzVerify { target_min }, now_ms, out);
+                } else {
+                    out.push(SessionEffect::Log { line: "radio time zone update not accepted".into() });
                 }
+                (false, false)
+            }
+            QuietCliKind::TzVerify { target_min } => {
+                let current = reply.as_deref().and_then(parse_timezone_reply).map(|(minutes, _)| minutes);
+                let line = if current == Some(target_min) {
+                    format!("radio time zone set to {} h", format_timezone_hours(target_min))
+                } else {
+                    "radio time zone update not confirmed".into()
+                };
+                out.push(SessionEffect::Log { line });
                 (false, false)
             }
             kind @ (QuietCliKind::AlertGet { .. }
@@ -14299,6 +14308,46 @@ fn is_cli_error_reply(reply: &str) -> bool {
         || lower.starts_with("unknown ")
         || lower.starts_with("invalid ")
         || lower.contains("cannot go backwards")
+}
+
+/// Returns signed minutes and whether this radio reports fractional hours.
+fn parse_timezone_reply(reply: &str) -> Option<(i32, bool)> {
+    let val = extract_cli_value(reply);
+    let negative = val.starts_with('-');
+    let digits = val.strip_prefix(['-', '+']).unwrap_or(&val);
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (digits, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hours: i32 = whole.parse().ok()?;
+    if hours > 14 {
+        return None;
+    }
+    let minutes = match fraction {
+        None | Some("0" | "00") => 0,
+        Some("25") => 15,
+        Some("5" | "50") => 30,
+        Some("75") => 45,
+        _ => return None,
+    };
+    let offset = (hours * 60 + minutes) * if negative { -1 } else { 1 };
+    (-720..=840).contains(&offset).then_some((offset, fraction.is_some()))
+}
+
+fn format_timezone_hours(minutes: i32) -> String {
+    let sign = if minutes < 0 { "-" } else { "" };
+    let abs = minutes.abs();
+    let fraction = match abs % 60 {
+        0 => "",
+        15 => ".25",
+        30 => ".5",
+        45 => ".75",
+        _ => unreachable!("timezone rounded to a quarter hour"),
+    };
+    format!("{sign}{}{fraction}", abs / 60)
 }
 
 fn extract_cli_value(reply: &str) -> String {

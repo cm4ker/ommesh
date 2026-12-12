@@ -5307,3 +5307,77 @@ fn companion_alerts_led_only_and_repeater_feature_gating() {
     assert_eq!(r.meta_snapshot().alerts.discovery, "unsupported");
     assert!(r.companion_alerts(rlink, 7, &[], t + 10).is_empty());
 }
+
+fn reply_to_timezone_cli(
+    session: &mut MeshSession,
+    effects: &[SessionEffect],
+    command: &str,
+    reply: &str,
+    now: i64,
+) -> Vec<SessionEffect> {
+    let frames = sent_frames(effects);
+    assert_eq!(frames.len(), 1);
+    let frame = &frames[0].1;
+    assert_eq!(frame[0], CMD_RUN_CLI_COMMAND);
+    let wire = std::str::from_utf8(&frame[1..]).unwrap().trim_end_matches('\0');
+    let (tag, sent_command) = wire.split_once('|').unwrap();
+    assert_eq!(sent_command, command);
+    ack_writes(session, effects, now);
+    let mut response = ByteWriter::new();
+    response.u8(RESP_CLI_REPLY).string(&format!("{tag}|{reply}"));
+    session.on_frame(&response.into_bytes(), now + 1)
+}
+
+#[test]
+fn sync_time_zone_applies_and_verifies_decimal_firmware_offset() {
+    for (phone, before, set, after) in [
+        (360, "> 0.0", "set tz.offset 6", "> 6.0"),
+        (345, "> 6.0", "set tz.offset 5.75", "> 5.75"),
+        (-30, "> 0.0", "set tz.offset -0.5", "> -0.50"),
+        (330, "> 0", "set tz.offset 6", "> 6"),
+    ] {
+        let now = 1_730_000_500_000;
+        let mut session = MeshSession::new("Ommesh");
+        complete_handshake_v18(&mut session, now);
+        let get_effects = session.sync_time_zone(phone, now + 10);
+        let set_effects =
+            reply_to_timezone_cli(&mut session, &get_effects, "get tz.offset", before, now + 10);
+        let verify_effects =
+            reply_to_timezone_cli(&mut session, &set_effects, set, "OK", now + 20);
+        assert!(!verify_effects.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("time zone set"))));
+        let done = reply_to_timezone_cli(&mut session, &verify_effects, "get tz.offset", after, now + 30);
+        assert!(done.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("time zone set"))));
+    }
+}
+
+#[test]
+fn sync_time_zone_does_not_write_when_already_correct_or_unrecognized() {
+    for reported in ["> 6.0", "> +6", "> 6.01", "Unknown setting", "> NaN"] {
+        let now = 1_730_000_500_000;
+        let mut session = MeshSession::new("Ommesh");
+        complete_handshake_v18(&mut session, now);
+        let get_effects = session.sync_time_zone(360, now + 10);
+        let done =
+            reply_to_timezone_cli(&mut session, &get_effects, "get tz.offset", reported, now + 10);
+        assert!(sent_frames(&done).is_empty(), "{reported}");
+    }
+}
+
+#[test]
+fn sync_time_zone_does_not_claim_success_on_rejection_or_wrong_readback() {
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake_v18(&mut session, now);
+    let get = session.sync_time_zone(360, now + 10);
+    let set = reply_to_timezone_cli(&mut session, &get, "get tz.offset", "> 0", now + 10);
+    let rejected = reply_to_timezone_cli(&mut session, &set, "set tz.offset 6", "Error", now + 20);
+    assert!(sent_frames(&rejected).is_empty());
+    assert!(!rejected.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("time zone set"))));
+
+    let get = session.sync_time_zone(360, now + 30);
+    let set = reply_to_timezone_cli(&mut session, &get, "get tz.offset", "> 0.0", now + 30);
+    let read = reply_to_timezone_cli(&mut session, &set, "set tz.offset 6", "OK", now + 40);
+    let mismatch = reply_to_timezone_cli(&mut session, &read, "get tz.offset", "> 0.0", now + 50);
+    assert!(sent_frames(&mismatch).is_empty());
+    assert!(!mismatch.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("time zone set"))));
+}

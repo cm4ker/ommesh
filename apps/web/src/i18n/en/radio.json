@@ -215,6 +215,7 @@
   "advanced.clock": "Clock",
   "advanced.setClock": "Set the radio's clock from this device",
   "advanced.clockSet": "Clock set",
+  "advanced.clockSyncRequested": "Clock sync requested…",
   "advanced.clockAhead": "The radio's clock runs {seconds} s ahead and cannot go back",
   "notifications.blocked": "Notifications are turned off for this app in the system's settings",
   "notifications.ownDesktopWindows": "{app} draws them in a corner of the screen, also while its window is in the tray. Windows keeps none of them.",

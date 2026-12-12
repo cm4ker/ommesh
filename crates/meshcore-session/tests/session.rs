@@ -89,6 +89,14 @@ fn ack_writes(session: &mut MeshSession, effects: &[SessionEffect], now_ms: i64)
 }
 
 fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
+    handshake_with_channel_key(session, now_ms, &[0x8b; 16]);
+}
+
+fn handshake_with_channel_key(
+    session: &mut MeshSession,
+    now_ms: i64,
+    key: &[u8; 16],
+) -> Vec<SessionEffect> {
     let self_key = [0x11u8; 32];
     let alice_key = [0xAAu8; 32];
 
@@ -141,7 +149,7 @@ fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
     ack_writes(session, &eff, now_ms);
 
     // Channel 0 ("Public") -> pumps getChannel(1)
-    let eff = session.on_frame(&build_channel_info(0, "Public", &[0x8b; 16]), now_ms);
+    let eff = session.on_frame(&build_channel_info(0, "Public", key), now_ms);
     assert_eq!(sent_frames(&eff)[0].1[0], CMD_GET_CHANNEL);
     ack_writes(session, &eff, now_ms);
 
@@ -151,8 +159,9 @@ fn complete_handshake(session: &mut MeshSession, now_ms: i64) {
     ack_writes(session, &eff, now_ms);
 
     // NoMoreMessages
-    session.on_frame(&[RESP_NO_MORE_MESSAGES], now_ms);
+    let eff = session.on_frame(&[RESP_NO_MORE_MESSAGES], now_ms);
     assert_eq!(session.status(), SessionStatus::Ready);
+    eff
 }
 
 #[test]
@@ -3047,6 +3056,110 @@ fn routing_cancel_edit_clears_draft_via_ping_and_message_ping_tracks_live_retrie
     assert_eq!(mp_done.ms, Some(10_670 - 100));
     assert_eq!(mp_done.try_no, 2);
     assert_eq!(mp_done.tries, 3);
+}
+
+#[test]
+fn disconnect_only_requeues_channel_text_never_handed_to_transport() {
+    let now = 1_730_000_500_000;
+    let conv = channel_conversation(0);
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+
+    // SendFrame may already have reached the radio, even without on_write_done.
+    let first = session.send_channel(0, "uncertain", now + 1);
+    assert_eq!(sent_frames(&first)[0].1[0], CMD_SEND_CHANNEL_TXT_MSG);
+    let second = session.send_channel(0, "still local", now + 2);
+    assert!(sent_frames(&second).is_empty());
+    assert!(sent_frames(&session.disconnect(None, now + 3)).is_empty());
+    let saved = session.snapshot();
+    let rows = &saved.messages[&conv];
+    assert_eq!(rows[0].status, MessageStatus::Failed);
+    assert!(rows[0].error.as_deref().is_some_and(|s| s.contains("delivery unknown")));
+    assert_eq!(rows[1].status, MessageStatus::Queued);
+    assert_eq!(rows[1].attempt, 0);
+
+    let mut resumed = MeshSession::new("Ommesh");
+    resumed.restore(saved);
+    let eff = handshake_with_channel_key(&mut resumed, now + 4, &[0x8b; 16]);
+    let frames = sent_frames(&eff);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].1[0], CMD_SEND_CHANNEL_TXT_MSG);
+    assert_eq!(frames[0].1[2], 0);
+    assert!(frames[0].1[7..].starts_with(b"still local"));
+    assert!(sent_frames(&ack_writes(&mut resumed, &eff, now + 5)).is_empty());
+    assert!(sent_frames(&resumed.on_frame(&[RESP_OK], now + 6)).is_empty());
+    let done = resumed.snapshot();
+    assert_eq!(done.messages[&conv][0].status, MessageStatus::Failed);
+    assert_eq!(done.messages[&conv][1].status, MessageStatus::Sent);
+}
+
+#[test]
+fn channel_timeout_after_write_is_ambiguous_and_never_automatically_replayed() {
+    let now = 1_730_000_500_000;
+    let conv = channel_conversation(0);
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    let sent = session.send_channel(0, "write succeeded locally", now + 1);
+    let timer = ack_writes(&mut session, &sent, now + 2).into_iter().find_map(|e| match e {
+        SessionEffect::SetTimer { timer_id, millis: 8_000 } => Some(timer_id),
+        _ => None,
+    }).expect("channel response timeout");
+    let expired = session.on_timeout(timer, now + 8_002);
+    assert!(sent_frames(&expired).is_empty());
+    session.disconnect(None, now + 8_003);
+    let saved = session.snapshot();
+    let row = &saved.messages[&conv][0];
+    assert_eq!(row.status, MessageStatus::Failed);
+    assert!(row.error.as_deref().is_some_and(|s| s.contains("delivery unknown")));
+    let mut resumed = MeshSession::new("Ommesh");
+    resumed.restore(saved);
+    let eff = handshake_with_channel_key(&mut resumed, now + 8_004, &[0x8b; 16]);
+    assert!(sent_frames(&eff).is_empty());
+    assert_eq!(resumed.snapshot().messages[&conv][0].status, MessageStatus::Failed);
+}
+
+#[test]
+fn disconnect_keeps_unsent_channel_text_held_when_the_slot_key_changes() {
+    let now = 1_730_000_500_000;
+    let conv = channel_conversation(0);
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    session.send_channel(0, "uncertain", now + 1);
+    let second = session.send_channel(0, "for the original channel", now + 2);
+    assert!(sent_frames(&second).is_empty());
+    let fingerprint = session.snapshot().messages[&conv][1].channel_fingerprint.clone().unwrap();
+    session.disconnect(None, now + 3);
+
+    let eff = handshake_with_channel_key(&mut session, now + 4, &[0x42; 16]);
+    assert!(sent_frames(&eff).is_empty());
+    let snap = session.snapshot();
+    let held = &snap.messages[&conv][1];
+    assert_eq!(held.status, MessageStatus::Queued);
+    assert_eq!(held.channel_fingerprint.as_ref(), Some(&fingerprint));
+    assert!(held.error.as_deref().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn disconnect_does_not_requeue_a_manual_channel_retry_waiting_in_the_fifo() {
+    let now = 1_730_000_500_000;
+    let conv = channel_conversation(0);
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    session.send_channel(0, "possibly sent", now + 1);
+    session.disconnect(None, now + 2);
+    let id = session.snapshot().messages[&conv][0].id.clone();
+    let eff = handshake_with_channel_key(&mut session, now + 3, &[0x8b; 16]);
+    assert!(sent_frames(&eff).is_empty());
+
+    let blocker = session.send_channel(0, "in flight", now + 4);
+    assert_eq!(sent_frames(&blocker)[0].1[0], CMD_SEND_CHANNEL_TXT_MSG);
+    let retry = session.retry_message(&conv, &id, false, now + 5);
+    assert!(sent_frames(&retry).is_empty());
+    assert_eq!(session.snapshot().messages[&conv][0].attempt, 1);
+    session.disconnect(None, now + 6);
+    assert_eq!(session.snapshot().messages[&conv][0].status, MessageStatus::Failed);
+    let eff = handshake_with_channel_key(&mut session, now + 7, &[0x8b; 16]);
+    assert!(sent_frames(&eff).is_empty());
 }
 
 #[test]

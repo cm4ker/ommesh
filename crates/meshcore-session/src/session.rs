@@ -2275,9 +2275,42 @@ impl MeshSession {
         out
     }
 
+    // on_close fails both the in-flight request and everything behind it.
+    // Only first attempts still inside the FIFO can safely return to the
+    // outbox. The next link must verify the original channel key again.
+    fn requeue_unsent_channels(&mut self, client: &MeshCoreClient, out: &mut Vec<SessionEffect>) {
+        let mut unsent = HashSet::new();
+        for id in client.unsent_ids() {
+            let Some(PendingOp::SendChannel { conversation, message_id }) = self.pending.get(&id) else {
+                continue;
+            };
+            let Some(row) = self.messages.get_mut(conversation)
+                .and_then(|rows| rows.iter_mut().rev().find(|row| row.id == *message_id))
+            else {
+                continue;
+            };
+            if row.direction != MessageDirection::Out || row.status != MessageStatus::Sending
+                || row.attempt != 0 || row.channel_fingerprint.is_none() || !row.echoes.is_empty()
+            {
+                continue;
+            }
+            row.status = MessageStatus::Queued;
+            row.error = Some("Waiting for the radio to confirm the channel.".into());
+            unsent.insert(row.id.clone());
+            out.push(SessionEffect::MessageUpdated { message: row.clone() });
+            self.pending.remove(&id);
+        }
+        if !unsent.is_empty() {
+            self.echo_watch.retain(|_, entry| !unsent.contains(&entry.message_id));
+            self.echo_watch_order.retain(|key| self.echo_watch.contains_key(key));
+            out.push(SessionEffect::PersistRequired);
+        }
+    }
+
     pub fn disconnect(&mut self, reason: Option<String>, now_ms: i64) -> Vec<SessionEffect> {
         let mut out = Vec::new();
         if let Some(mut client) = self.client.take() {
+            self.requeue_unsent_channels(&client, &mut out);
             let client_effects = client.on_close(reason.clone());
             self.translate_client_effects(client_effects, now_ms, &mut out);
         }
@@ -9174,7 +9207,13 @@ impl MeshSession {
         out: &mut Vec<SessionEffect>,
     ) -> (bool, bool) {
         let is_timeout = matches!(error, ClientError::Timeout { .. });
-        let msg = error.to_string();
+        let msg = if matches!(op, PendingOp::SendChannel { .. })
+            && matches!(error, ClientError::TransportClosed { .. } | ClientError::Timeout { .. })
+        {
+            format!("{error} (delivery unknown, retrying may send a duplicate)")
+        } else {
+            error.to_string()
+        };
         match op {
             PendingOp::AppStart => {
                 self.status = SessionStatus::Disconnected;

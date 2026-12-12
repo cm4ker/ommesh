@@ -23,7 +23,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
-import android.os.SystemClock
 import androidx.core.location.LocationManagerCompat
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -327,6 +326,31 @@ object BleScanner {
     }
 }
 
+/** One accepted HIGH request per active period on the same GATT. */
+internal class BlePriorityGate<G : Any>(
+    private val restartIdleTimer: (Long) -> Boolean,
+    private val requestHigh: (G) -> Boolean,
+    private val requestBalanced: (G) -> Unit
+) {
+    private var boosted: G? = null
+
+    fun activity(gatt: G) {
+        // Even a coalesced request must postpone the return to BALANCED.
+        if (!restartIdleTimer(BleTransport.PRIORITY_IDLE_MS)) {
+            if (boosted === gatt) idle(gatt)
+            return
+        }
+        if (boosted !== gatt) boosted = if (requestHigh(gatt)) gatt else null
+    }
+
+    fun idle(gatt: G) {
+        reset()
+        requestBalanced(gatt)
+    }
+
+    fun reset() { boosted = null }
+}
+
 /**
  * Direct Android BLE GATT client for MeshCore Nordic UART Service.
  *
@@ -371,8 +395,6 @@ class BleTransport(
     private var bondReceiver: BroadcastReceiver? = null
     private var unregisterAdapterReceiver: (() -> Unit)? = null
     private var releaseConnectPermit: (() -> Unit)? = null
-
-    private var lastHighPriorityAtMs = 0L
 
     private val mtuTimeout = object : Runnable {
         override fun run() {
@@ -425,12 +447,21 @@ class BleTransport(
     private var bondTimeoutRunnable: Runnable? = null
     private var bondPollRunnable: Runnable? = null
 
-    private val easePriorityRunnable = Runnable {
-        lastHighPriorityAtMs = 0L
-        if (!closed) {
-            runCatching { gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
-        }
+    private val easePriorityRunnable: Runnable = Runnable {
+        if (!closed) gatt?.let { priority.idle(it) }
     }
+    private val priority = BlePriorityGate<BluetoothGatt>(
+        restartIdleTimer = { delay ->
+            main.removeCallbacks(easePriorityRunnable)
+            main.postDelayed(easePriorityRunnable, delay)
+        },
+        requestHigh = { g ->
+            runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }.getOrDefault(false)
+        },
+        requestBalanced = { g ->
+            runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
+        }
+    )
 
     private val retryWrite = Runnable { pumpWrites() }
     // A missing GATT callback leaves Android's single-write slot indeterminate.
@@ -543,14 +574,7 @@ class BleTransport(
     }
 
     private fun quickenPriority(g: BluetoothGatt?) {
-        main.removeCallbacks(easePriorityRunnable)
-        if (g == null || closed) return
-        main.postDelayed(easePriorityRunnable, PRIORITY_IDLE_MS)
-        val now = SystemClock.elapsedRealtime()
-        if (lastHighPriorityAtMs != 0L && now - lastHighPriorityAtMs < PRIORITY_REASK_MS) return
-        if (runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }.getOrDefault(false)) {
-            lastHighPriorityAtMs = now
-        }
+        if (!closed && g != null && g === gatt) priority.activity(g)
     }
 
     private fun isAuthOrEncryptionError(status: Int): Boolean =
@@ -793,7 +817,7 @@ class BleTransport(
             main.removeCallbacks(rediscoverRunnable)
             main.removeCallbacks(subscribeTimeout)
             main.removeCallbacks(easePriorityRunnable)
-            lastHighPriorityAtMs = 0L
+            priority.reset()
             hello.reset()
             discoveryStarted = false
             discoverRetries = 0
@@ -1088,7 +1112,7 @@ class BleTransport(
         remakingGatt = false
         main.removeCallbacks(requestLinkMtu)
         discoveryStarted = false
-        lastHighPriorityAtMs = 0L
+        priority.reset()
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(rediscoverRunnable)
         main.removeCallbacks(subscribeTimeout)
@@ -1131,7 +1155,6 @@ class BleTransport(
         const val SUBSCRIBE_TIMEOUT_MS = 6_000L
         const val MAX_SUBSCRIBE_RETRIES = 1
         const val PRIORITY_IDLE_MS = 15_000L
-        const val PRIORITY_REASK_MS = 2_000L
         private const val MAX_WRITE_RETRIES = 50
         private const val WRITE_RETRY_MS = 20L
         private const val GATT_AUTH_FAIL = 137

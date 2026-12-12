@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.core.domainFrameForStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -73,6 +74,7 @@ class TcpTransport internal constructor(
     }
     @Volatile private var socket: Socket? = null
     @Volatile private var output: OutputStream? = null
+    @Volatile private var notifyClosed: (String?) -> Unit = {}
 
     internal val isClosed: Boolean get() = closed.get()
     internal val isReaderShutdown: Boolean get() = reader.isShutdown
@@ -112,18 +114,15 @@ class TcpTransport internal constructor(
         onClosed: (String?) -> Unit
     ) {
         if (closed.get() || !started.compareAndSet(false, true)) return
+        notifyClosed = onClosed
         lastError = null
         if (normalizedHost.isBlank()) {
-            closeWithError(
-                TransportException(OmmeshI18n.t("connect.error.typeAddress")),
-                onClosed
-            )
+            closeWithError(TransportException(OmmeshI18n.t("connect.error.typeAddress")))
             return
         }
         if (port !in 1..65535) {
             closeWithError(
-                TransportException(OmmeshI18n.t("connect.error.notAddress", "address" to "$host:$port")),
-                onClosed
+                TransportException(OmmeshI18n.t("connect.error.notAddress", "address" to "$host:$port"))
             )
             return
         }
@@ -164,7 +163,7 @@ class TcpTransport internal constructor(
                     readLoop(candidate.getInputStream(), onFrame)
                     if (!closed.get()) {
                         val msg = OmmeshI18n.t("connect.error.connectionClosed")
-                        closeWithError(TransportException(msg), onClosed, sock)
+                        closeWithError(TransportException(msg), sock)
                     }
                 } catch (e: SocketTimeoutException) {
                     val err = TransportTimeoutException(
@@ -174,11 +173,11 @@ class TcpTransport internal constructor(
                             "seconds" to ((connectTimeoutMs + 999) / 1000).coerceAtLeast(1)
                         )
                     )
-                    closeWithError(err, onClosed, sock)
+                    closeWithError(err, sock)
                 } catch (e: Exception) {
                     val msg = e.message?.takeIf { it.isNotBlank() }
                         ?: OmmeshI18n.t("connect.error.linkDropped")
-                    closeWithError(TransportException(msg, e), onClosed, sock)
+                    closeWithError(TransportException(msg, e), sock)
                 } finally {
                     closed.set(true)
                     releaseResources(sock)
@@ -227,6 +226,9 @@ class TcpTransport internal constructor(
                 } catch (e: Exception) {
                     val msg = e.message?.takeIf { it.isNotBlank() }
                         ?: OmmeshI18n.t("connect.error.linkDropped")
+                    // The reader can still be blocked when the socket fails on write.
+                    // Share its one-shot close path so the controller can reconnect.
+                    if (e is IOException) closeWithError(TransportException(msg, e))
                     dispatchCallback { onResult(false, msg) }
                 }
             }
@@ -243,7 +245,6 @@ class TcpTransport internal constructor(
 
     private fun closeWithError(
         error: TransportException,
-        onClosed: (String?) -> Unit,
         extraSocket: Socket? = null
     ) {
         val shouldNotify = closed.compareAndSet(false, true)
@@ -252,7 +253,7 @@ class TcpTransport internal constructor(
         }
         releaseResources(extraSocket)
         if (shouldNotify) {
-            dispatchCallback { if (!cancelled.get()) onClosed(error.message) }
+            dispatchCallback { if (!cancelled.get()) notifyClosed(error.message) }
         }
     }
 

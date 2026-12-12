@@ -1670,6 +1670,7 @@ pub struct MeshSession {
     next_tag: u32,
     cli_tag: u8,
     draining_messages: bool,
+    message_check_pending: bool,
     draining_peer_data: bool,
     sync_channels_remaining: u8,
     probed_empty_channels: HashSet<u8>,
@@ -1790,6 +1791,7 @@ impl MeshSession {
             next_tag: 1,
             cli_tag: 0x42,
             draining_messages: false,
+            message_check_pending: false,
             draining_peer_data: false,
             sync_channels_remaining: 0,
             probed_empty_channels: HashSet::new(),
@@ -2243,6 +2245,7 @@ impl MeshSession {
         }
         self.who_hears.listening = false;
         self.draining_messages = false;
+        self.message_check_pending = false;
         self.draining_peer_data = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
@@ -2276,9 +2279,42 @@ impl MeshSession {
         out
     }
 
+    // on_close fails both the in-flight request and everything behind it.
+    // Only first attempts still inside the FIFO can safely return to the
+    // outbox. The next link must verify the original channel key again.
+    fn requeue_unsent_channels(&mut self, client: &MeshCoreClient, out: &mut Vec<SessionEffect>) {
+        let mut unsent = HashSet::new();
+        for id in client.unsent_ids() {
+            let Some(PendingOp::SendChannel { conversation, message_id }) = self.pending.get(&id) else {
+                continue;
+            };
+            let Some(row) = self.messages.get_mut(conversation)
+                .and_then(|rows| rows.iter_mut().rev().find(|row| row.id == *message_id))
+            else {
+                continue;
+            };
+            if row.direction != MessageDirection::Out || row.status != MessageStatus::Sending
+                || row.attempt != 0 || row.channel_fingerprint.is_none() || !row.echoes.is_empty()
+            {
+                continue;
+            }
+            row.status = MessageStatus::Queued;
+            row.error = Some("Waiting for the radio to confirm the channel.".into());
+            unsent.insert(row.id.clone());
+            out.push(SessionEffect::MessageUpdated { message: row.clone() });
+            self.pending.remove(&id);
+        }
+        if !unsent.is_empty() {
+            self.echo_watch.retain(|_, entry| !unsent.contains(&entry.message_id));
+            self.echo_watch_order.retain(|key| self.echo_watch.contains_key(key));
+            out.push(SessionEffect::PersistRequired);
+        }
+    }
+
     pub fn disconnect(&mut self, reason: Option<String>, now_ms: i64) -> Vec<SessionEffect> {
         let mut out = Vec::new();
         if let Some(mut client) = self.client.take() {
+            self.requeue_unsent_channels(&client, &mut out);
             let client_effects = client.on_close(reason.clone());
             self.translate_client_effects(client_effects, now_ms, &mut out);
         }
@@ -2331,6 +2367,7 @@ impl MeshSession {
         }
         self.who_hears.listening = false;
         self.draining_messages = false;
+        self.message_check_pending = false;
         self.draining_peer_data = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
@@ -7834,12 +7871,15 @@ impl MeshSession {
             }
             PendingOp::SyncNextMessage => {
                 let Some(frame) = frames.into_iter().next() else {
-                    self.draining_messages = false;
+                    self.finish_message_drain(now_ms, out);
                     return (false, false);
                 };
                 match frame {
                     Frame::NoMoreMessages => {
-                        self.draining_messages = false;
+                        self.finish_message_drain(now_ms, out);
+                        if self.draining_messages {
+                            return (false, false);
+                        }
                         // Clear any temporary per-channel flood scope left behind by a dropped link.
                         if !self.cleared_temp_flood_scope
                             && self
@@ -9179,7 +9219,13 @@ impl MeshSession {
         out: &mut Vec<SessionEffect>,
     ) -> (bool, bool) {
         let is_timeout = matches!(error, ClientError::Timeout { .. });
-        let msg = error.to_string();
+        let msg = if matches!(op, PendingOp::SendChannel { .. })
+            && matches!(error, ClientError::TransportClosed { .. } | ClientError::Timeout { .. })
+        {
+            format!("{error} (delivery unknown, retrying may send a duplicate)")
+        } else {
+            error.to_string()
+        };
         match op {
             PendingOp::AppStart => {
                 self.status = SessionStatus::Disconnected;
@@ -9225,7 +9271,7 @@ impl MeshSession {
                 (false, false)
             }
             PendingOp::SyncNextMessage => {
-                self.draining_messages = false;
+                self.finish_message_drain(now_ms, out);
                 (false, false)
             }
             PendingOp::SendDirect {
@@ -9555,10 +9601,11 @@ impl MeshSession {
     ) -> (bool, bool) {
         match frame {
             Frame::MsgWaiting => {
-                // During Connecting, handshake hasn't queued GetContacts yet;
-                // enqueue_channels_and_sync will drain all waiting messages once contacts are synced.
-                if self.status != SessionStatus::Connecting && !self.draining_messages {
-                    self.draining_messages = true;
+                // A notification can race an empty reply already on its way from the radio.
+                // Coalesce the burst; a normal continuation also satisfies this check.
+                if self.draining_messages {
+                    self.message_check_pending = true;
+                } else {
                     self.enqueue_sync_next(now_ms, out);
                 }
                 (false, false)
@@ -10419,10 +10466,23 @@ impl MeshSession {
         self.translate_client_effects(eff, now_ms, out);
     }
 
+    fn finish_message_drain(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
+        self.draining_messages = false;
+        if std::mem::take(&mut self.message_check_pending) {
+            self.enqueue_sync_next(now_ms, out);
+        }
+    }
+
     fn enqueue_sync_next(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
-        let Some(client) = self.client.as_mut() else {
+        // The initial handshake schedules its own drain after the contact and channel reads.
+        if !matches!(self.status, SessionStatus::Syncing | SessionStatus::Ready) {
+            return;
+        }
+        let Some(client) = self.client.as_mut().filter(|c| !c.is_closed()) else {
             return;
         };
+        self.draining_messages = true;
+        self.message_check_pending = false;
         let (id, eff) = client.enqueue_sync_next_message();
         self.pending.insert(id, PendingOp::SyncNextMessage);
         self.translate_client_effects(eff, now_ms, out);

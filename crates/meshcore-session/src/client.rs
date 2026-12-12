@@ -374,6 +374,12 @@ impl MeshCoreClient {
         self.queue.len()
     }
 
+    /// Only these requests have never produced SendFrame. The in-flight
+    /// request may already be on the wire even before on_write_done.
+    pub(crate) fn unsent_ids(&self) -> impl Iterator<Item = RequestId> + '_ {
+        self.queue.iter().map(|request| request.id)
+    }
+
     /// Whether another app's stray answer was heard within `SHARED_MS`.
     pub fn is_shared(&self, now_ms: i64) -> bool {
         self.stray_at

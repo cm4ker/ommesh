@@ -1669,6 +1669,7 @@ pub struct MeshSession {
     next_tag: u32,
     cli_tag: u8,
     draining_messages: bool,
+    message_check_pending: bool,
     draining_peer_data: bool,
     sync_channels_remaining: u8,
     probed_empty_channels: HashSet<u8>,
@@ -1789,6 +1790,7 @@ impl MeshSession {
             next_tag: 1,
             cli_tag: 0x42,
             draining_messages: false,
+            message_check_pending: false,
             draining_peer_data: false,
             sync_channels_remaining: 0,
             probed_empty_channels: HashSet::new(),
@@ -2242,6 +2244,7 @@ impl MeshSession {
         }
         self.who_hears.listening = false;
         self.draining_messages = false;
+        self.message_check_pending = false;
         self.draining_peer_data = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
@@ -2363,6 +2366,7 @@ impl MeshSession {
         }
         self.who_hears.listening = false;
         self.draining_messages = false;
+        self.message_check_pending = false;
         self.draining_peer_data = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
@@ -7862,12 +7866,15 @@ impl MeshSession {
             }
             PendingOp::SyncNextMessage => {
                 let Some(frame) = frames.into_iter().next() else {
-                    self.draining_messages = false;
+                    self.finish_message_drain(now_ms, out);
                     return (false, false);
                 };
                 match frame {
                     Frame::NoMoreMessages => {
-                        self.draining_messages = false;
+                        self.finish_message_drain(now_ms, out);
+                        if self.draining_messages {
+                            return (false, false);
+                        }
                         // Clear any temporary per-channel flood scope left behind by a dropped link.
                         if !self.cleared_temp_flood_scope
                             && self
@@ -9259,7 +9266,7 @@ impl MeshSession {
                 (false, false)
             }
             PendingOp::SyncNextMessage => {
-                self.draining_messages = false;
+                self.finish_message_drain(now_ms, out);
                 (false, false)
             }
             PendingOp::SendDirect {
@@ -9589,10 +9596,11 @@ impl MeshSession {
     ) -> (bool, bool) {
         match frame {
             Frame::MsgWaiting => {
-                // During Connecting, handshake hasn't queued GetContacts yet;
-                // enqueue_channels_and_sync will drain all waiting messages once contacts are synced.
-                if self.status != SessionStatus::Connecting && !self.draining_messages {
-                    self.draining_messages = true;
+                // A notification can race an empty reply already on its way from the radio.
+                // Coalesce the burst; a normal continuation also satisfies this check.
+                if self.draining_messages {
+                    self.message_check_pending = true;
+                } else {
                     self.enqueue_sync_next(now_ms, out);
                 }
                 (false, false)
@@ -10453,10 +10461,23 @@ impl MeshSession {
         self.translate_client_effects(eff, now_ms, out);
     }
 
+    fn finish_message_drain(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
+        self.draining_messages = false;
+        if std::mem::take(&mut self.message_check_pending) {
+            self.enqueue_sync_next(now_ms, out);
+        }
+    }
+
     fn enqueue_sync_next(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
-        let Some(client) = self.client.as_mut() else {
+        // The initial handshake schedules its own drain after the contact and channel reads.
+        if !matches!(self.status, SessionStatus::Syncing | SessionStatus::Ready) {
+            return;
+        }
+        let Some(client) = self.client.as_mut().filter(|c| !c.is_closed()) else {
             return;
         };
+        self.draining_messages = true;
+        self.message_check_pending = false;
         let (id, eff) = client.enqueue_sync_next_message();
         self.pending.insert(id, PendingOp::SyncNextMessage);
         self.translate_client_effects(eff, now_ms, out);

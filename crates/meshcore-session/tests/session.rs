@@ -395,6 +395,83 @@ fn msg_waiting_during_connecting_does_not_race_ahead_of_contacts() {
     assert!(sent_frames(&push_eff).is_empty());
 }
 
+fn ack_inbox_read(session: &mut MeshSession, effects: &[SessionEffect], now: i64) -> u64 {
+    let frames = sent_frames(effects);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].1, vec![CMD_SYNC_NEXT_MESSAGE]);
+    ack_writes(session, effects, now)
+        .into_iter()
+        .find_map(|e| match e {
+            SessionEffect::SetTimer { timer_id, millis: 8_000 } => Some(timer_id),
+            _ => None,
+        })
+        .expect("inbox response timer")
+}
+
+#[test]
+fn msg_waiting_burst_racing_an_empty_reply_triggers_one_extra_read() {
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    let first = session.on_frame(&[PUSH_MSG_WAITING], now + 1);
+    ack_inbox_read(&mut session, &first, now + 2);
+
+    // Android can deliver the notifications and the older empty reply in one batch.
+    let check = session.on_frames_batch(
+        &[vec![PUSH_MSG_WAITING], vec![PUSH_MSG_WAITING], vec![RESP_NO_MORE_MESSAGES]],
+        now + 3,
+    );
+    ack_inbox_read(&mut session, &check, now + 4);
+    assert!(sent_frames(&session.on_frame(&[RESP_NO_MORE_MESSAGES], now + 5)).is_empty());
+}
+
+#[test]
+fn msg_waiting_during_a_message_read_is_satisfied_by_the_normal_continuation() {
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    let first = session.on_frame(&[PUSH_MSG_WAITING], now + 1);
+    ack_inbox_read(&mut session, &first, now + 2);
+    assert!(sent_frames(&session.on_frame(&[PUSH_MSG_WAITING], now + 3)).is_empty());
+    let message = build_channel_msg_v3(0, 1_730_000_500, "Alice: hello");
+    let next = session.on_frame(&message, now + 4);
+    ack_inbox_read(&mut session, &next, now + 5);
+    assert!(sent_frames(&session.on_frame(&[RESP_NO_MORE_MESSAGES], now + 6)).is_empty());
+    let snap = session.snapshot();
+    assert_eq!(snap.messages["ch:0"].len(), 1);
+    assert_eq!(snap.messages["ch:0"][0].text, "hello");
+}
+
+#[test]
+fn msg_waiting_survives_one_inbox_timeout_without_starting_a_poll_loop() {
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    let first = session.on_frame(&[PUSH_MSG_WAITING], now + 1);
+    let timer = ack_inbox_read(&mut session, &first, now + 2);
+    assert!(sent_frames(&session.on_frame(&[PUSH_MSG_WAITING], now + 3)).is_empty());
+    let check = session.on_timeout(timer, now + 8_002);
+    let second_timer = ack_inbox_read(&mut session, &check, now + 8_003);
+    assert!(sent_frames(&session.on_timeout(second_timer, now + 16_003)).is_empty());
+    let fresh = session.on_frame(&[PUSH_MSG_WAITING], now + 16_004);
+    ack_inbox_read(&mut session, &fresh, now + 16_005);
+}
+
+#[test]
+fn msg_waiting_deferred_check_does_not_survive_disconnect() {
+    let now = 1_730_000_500_000;
+    let mut session = MeshSession::new("Ommesh");
+    complete_handshake(&mut session, now);
+    let first = session.on_frame(&[PUSH_MSG_WAITING], now + 1);
+    let old_timer = ack_inbox_read(&mut session, &first, now + 2);
+    assert!(sent_frames(&session.on_frame(&[PUSH_MSG_WAITING], now + 3)).is_empty());
+    assert!(sent_frames(&session.disconnect(None, now + 4)).is_empty());
+    assert!(sent_frames(&session.on_frame(&[PUSH_MSG_WAITING], now + 5)).is_empty());
+    let ready = handshake_with_channel_key(&mut session, now + 6, &[0x8b; 16]);
+    assert!(sent_frames(&ready).is_empty());
+    assert!(sent_frames(&session.on_timeout(old_timer, now + 8_002)).is_empty());
+}
+
 #[test]
 fn remove_contact_preserves_local_chat_history() {
     let mut session = MeshSession::new("Ommesh");

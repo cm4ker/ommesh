@@ -1154,6 +1154,14 @@ enum QuietCliKind {
     WifiSetEnabled { on: bool },
     TzGet { target_hours: i32 },
     TzSet { target_hours: i32 },
+    AlertGet { link: u32 },
+    AlertSet {
+        link: u32,
+        expected_profile: Option<[u8; 7]>,
+        expected_reminder: Option<u16>,
+    },
+    AlertPreview { link: u32 },
+    AlertStop { link: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1313,8 +1321,6 @@ enum PendingOp {
     RegionSurveyAnonReq { key: String },
     RegionSurveyRestoreRoute,
     GetMcrsInfo,
-    CompanionAlerts { link: u32, op:u8, expected: Option<[u8;7]> },
-    CompanionReminder { link: u32, op: u8, expected: Option<u16> },
     SyncPeerData,
     SendPeerData {
         packet_id: String,
@@ -8823,8 +8829,6 @@ impl MeshSession {
                 }
                 (false, false)
             }
-            PendingOp::CompanionAlerts {link,op,expected} => self.finish_alert_op(link,op,expected,frames,now_ms,out),
-            PendingOp::CompanionReminder { link, op, expected } => self.finish_reminder_op(link, op, expected, frames, now_ms, out),
             PendingOp::GetMcrsInfo => {
                 if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
                     if let Some(info) = read_mcrs_info(&payload) {
@@ -9372,8 +9376,6 @@ impl MeshSession {
                 );
                 (false, false)
             }
-            PendingOp::CompanionAlerts{link,..} => self.fail_alert_op(link),
-            PendingOp::CompanionReminder { link, .. } => self.fail_reminder_op(link),
             PendingOp::GetMcrsInfo => { self.alerts_discovery_failed(); (true,false) },
             PendingOp::GetDefaultFloodScope => {
                 self.flood_region = None;
@@ -12210,6 +12212,12 @@ impl MeshSession {
                     });
                 }
                 (false, false)
+            }
+            kind @ (QuietCliKind::AlertGet { .. }
+            | QuietCliKind::AlertSet { .. }
+            | QuietCliKind::AlertPreview { .. }
+            | QuietCliKind::AlertStop { .. }) => {
+                self.handle_alert_quiet_cli(kind, reply, now_ms, out)
             }
         }
     }

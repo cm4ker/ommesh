@@ -11,7 +11,7 @@ pub use session::*;
 
 use meshcore_protocol::{
     airtime::{self, AirtimeRadio, ReplySize, ReplyWay},
-    bytes, codes, frames, framing, group, identity, lpp, mcrs, packet, peer, push, reaction,
+    alerts, bytes, codes, frames, framing, group, identity, lpp, mcrs, packet, peer, push, reaction,
     region,
 };
 use serde::Serialize;
@@ -324,6 +324,84 @@ pub fn has_mcrs_cap(info: JsValue, mask: u32) -> Result<bool, JsError> {
         Some(from_js(info)?)
     };
     Ok(mcrs::has_mcrs_cap(info.as_ref(), mask))
+}
+
+#[wasm_bindgen(js_name = mcepFeatureVersion)]
+pub fn mcep_feature_version(info: JsValue, feat_id: u8) -> Result<u8, JsError> {
+    let info: Option<mcrs::McrsInfo> = if info.is_null() || info.is_undefined() {
+        None
+    } else {
+        Some(from_js(info)?)
+    };
+    Ok(mcrs::feature_version(info.as_ref(), feat_id).unwrap_or(0))
+}
+
+#[wasm_bindgen(js_name = hasMcepFeature)]
+pub fn has_mcep_feature(info: JsValue, feat_id: u8, min_version: u8) -> Result<bool, JsError> {
+    let info: Option<mcrs::McrsInfo> = if info.is_null() || info.is_undefined() {
+        None
+    } else {
+        Some(from_js(info)?)
+    };
+    Ok(mcrs::has_feature(info.as_ref(), feat_id, min_version))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliAlertStatusJs {
+    outputs: u8,
+    durable: bool,
+    led: u8,
+    tone: u8,
+    pattern: u8,
+    start: u16,
+    end: u16,
+    reminder_minutes: u16,
+    reminder_durable: bool,
+}
+
+#[wasm_bindgen(js_name = parseCliAlertStatus)]
+pub fn parse_cli_alert_status(raw: &str) -> Result<JsValue, JsError> {
+    match alerts::parse_cli_alert_status(raw) {
+        Some((rep, rem)) => {
+            let start = u16::from_le_bytes([rep.profile[3], rep.profile[4]]);
+            let end = u16::from_le_bytes([rep.profile[5], rep.profile[6]]);
+            to_js(&CliAlertStatusJs {
+                outputs: rep.outputs,
+                durable: rep.durable,
+                led: rep.profile[0],
+                tone: rep.profile[1],
+                pattern: rep.profile[2],
+                start,
+                end,
+                reminder_minutes: rem.minutes,
+                reminder_durable: rem.durable,
+            })
+        }
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = formatCliSetAlert)]
+pub fn format_cli_set_alert(
+    led: u8,
+    tone: u8,
+    pattern: u8,
+    start: u16,
+    end: u16,
+    outputs: u8,
+    reminder_minutes: Option<u16>,
+) -> Option<String> {
+    let s = start.to_le_bytes();
+    let e = end.to_le_bytes();
+    let profile = [led, tone, pattern, s[0], s[1], e[0], e[1]];
+    alerts::format_cli_set_alert(&profile, outputs, reminder_minutes)
+}
+
+#[wasm_bindgen(js_name = formatCliAlertPreview)]
+pub fn format_cli_alert_preview(led: u8, tone: u8, pattern: u8, outputs: u8) -> Option<String> {
+    let profile = [led, tone, pattern, 0xFF, 0xFF, 0xFF, 0xFF];
+    alerts::format_cli_preview(&profile, outputs)
 }
 
 #[wasm_bindgen(js_name = mcrsBoardName)]

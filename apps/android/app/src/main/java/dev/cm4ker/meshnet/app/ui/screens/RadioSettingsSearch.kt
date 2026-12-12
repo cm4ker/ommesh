@@ -41,6 +41,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cm4ker.meshnet.app.model.AllowedRepeatFreq
+import dev.cm4ker.meshnet.app.model.McepFeatures
 import dev.cm4ker.meshnet.app.model.SelfInfo
 import dev.cm4ker.meshnet.app.model.SessionSnapshot
 import dev.cm4ker.meshnet.app.model.SessionStatus
@@ -569,6 +570,7 @@ data class SettingSearchContext(
     val online: Boolean,
     val firmware: Int,
     val hasWifi: Boolean,
+    val hasAlerts: Boolean = false,
     val hasGps: Boolean,
     val hasConsole: Boolean,
     val trustUsed: Boolean,
@@ -586,10 +588,16 @@ data class SettingSearchContext(
         ): SettingSearchContext {
             val fw = snapshot.deviceInfo?.firmwareVerCode ?: 0
             val throughPhone = snapshot.peer == "computer"
+            val mcep = snapshot.mcrs
+            val hasWifi = snapshot.wifiState != null ||
+                (if (mcep != null) mcep.hasFeature(McepFeatures.WIFI, 1) else fw >= 14)
+            val hasAlerts = mcep?.hasFeature(McepFeatures.ALERTS, 1) == true ||
+                snapshot.companionAlerts.discovery == "supported"
             return SettingSearchContext(
                 online = snapshot.status == SessionStatus.READY,
                 firmware = fw,
-                hasWifi = snapshot.wifiState != null || fw >= 14,
+                hasWifi = hasWifi,
+                hasAlerts = hasAlerts,
                 hasGps = hasGps,
                 hasConsole = fw >= 14 || snapshot.customVars["smartui_cli"] == "1",
                 trustUsed = trustUsed(snapshot.selfInfo),
@@ -625,7 +633,7 @@ val SETTINGS_INDEX: List<SettingIndexEntry> = listOf(
     SettingIndexEntry("name", SettingsSubPage.NAME, "radio.titles.name", listOf("radio.search.words.name")),
     SettingIndexEntry("name.field", SettingsSubPage.NAME, "radio.name.name", listOf("radio.search.words.name")),
 
-    SettingIndexEntry("companionAlerts", SettingsSubPage.COMPANION_ALERTS, "radio.titles.companionAlerts", listOf("radio.search.words.notifications", "radio.titles.sound")),
+    SettingIndexEntry("companionAlerts", SettingsSubPage.COMPANION_ALERTS, "radio.titles.companionAlerts", listOf("radio.search.words.notifications", "radio.titles.sound"), onlyWhen = { it.hasAlerts }),
     SettingIndexEntry("frequency", SettingsSubPage.FREQUENCY, "radio.titles.frequency", listOf("radio.search.words.frequency", "radio.search.words.preset")),
     SettingIndexEntry("frequency.preset", SettingsSubPage.FREQUENCY, "radio.frequency.preset", listOf("radio.search.words.preset")),
     SettingIndexEntry("frequency.freq", SettingsSubPage.FREQUENCY, "radio.frequency.frequency", listOf("radio.search.words.frequency")),

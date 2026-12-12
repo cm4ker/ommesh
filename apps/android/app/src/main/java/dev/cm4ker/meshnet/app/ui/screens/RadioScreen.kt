@@ -54,6 +54,7 @@ import dev.cm4ker.meshnet.app.location.FollowPhoneManager
 import dev.cm4ker.meshnet.app.model.DomainHelpers
 import dev.cm4ker.meshnet.app.model.LppReadingRecord
 import dev.cm4ker.meshnet.app.model.ResyncProgress
+import dev.cm4ker.meshnet.app.model.McepFeatures
 import dev.cm4ker.meshnet.app.model.SessionSnapshot
 import dev.cm4ker.meshnet.app.model.SessionStatus
 import dev.cm4ker.meshnet.app.radio.BleRelayServer
@@ -331,12 +332,7 @@ fun RadioScreen(
                 Column(modifier = Modifier.fillMaxSize()) {
                     OmmeshScreenHead(
                         title = open.title,
-                        onBack = ::goBack,
-                        actions = {
-                            if (open == SettingsSubPage.COMPANION_ALERTS) {
-                                CompanionBuzzerHeaderAction(snapshot, controller)
-                            }
-                        }
+                        onBack = ::goBack
                     )
                     key(open) {
                         val subPadding = when (open) {
@@ -944,12 +940,16 @@ private fun RadioHomeView(
                     onClick = { onOpenPage(SettingsSubPage.FREQUENCY, null) }
                 )
                 OmmeshRowDivider()
-                OmmeshLinkRow(
-                    icon = OmmeshIcons.Bell,
-                    label = i18n("radio.titles.companionAlerts"),
-                    onClick = { onOpenPage(SettingsSubPage.COMPANION_ALERTS, null) }
-                )
-                OmmeshRowDivider()
+                val hasAlerts = snapshot.mcrs?.hasFeature(McepFeatures.ALERTS, 1) == true ||
+                    snapshot.companionAlerts.discovery == "supported"
+                if (hasAlerts) {
+                    OmmeshLinkRow(
+                        icon = OmmeshIcons.Bell,
+                        label = i18n("radio.titles.companionAlerts"),
+                        onClick = { onOpenPage(SettingsSubPage.COMPANION_ALERTS, null) }
+                    )
+                    OmmeshRowDivider()
+                }
                 OmmeshLinkRow(
                     icon = OmmeshIcons.Gauge,
                     label = i18n("radio.titles.readings"),

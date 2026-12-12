@@ -53,7 +53,21 @@ import {
   type SeriesSummary,
 } from "./protocol/frames.js";
 import type { LppReading } from "./protocol/lpp.js";
-import { hasMcrsCap, isMeshCoreRsVersion, McrsCap, McrsSub, readMcrsInfo, type McrsInfo, type PeerDataFrame } from "./protocol/mcrs.js";
+import {
+  formatCliAlertPreview,
+  formatCliSetAlert,
+  hasMcrsCap,
+  hasMcepFeature,
+  isMeshCoreRsVersion,
+  McepFeatureId,
+  McrsCap,
+  McrsSub,
+  parseCliAlertStatus,
+  readMcrsInfo,
+  type CompanionAlertStatus,
+  type McrsInfo,
+  type PeerDataFrame,
+} from "./protocol/mcrs.js";
 import { KEEP_VERSION, peerEntry, peerKeep, peerSaved, READ_MARK_PREFIX, readMarkOf, readMarkValue, textHash, type PeerSide, type ReadMark } from "./protocol/peer.js";
 import type { Transport } from "./transport.js";
 
@@ -575,8 +589,18 @@ export interface SessionState {
   peer: PeerSide | null;
   /** The radio's Wi-Fi (MeshCore 1.18); null when it has none, or before it is read. */
   wifi: RadioWifi | null;
+  /** Companion-local sound & light alerts (MCEP v4 `ALERTS` feature, via quiet CLI). */
+  companionAlerts: RadioCompanionAlerts | null;
   /** The sensors asked to send their readings by themselves (MeshCore 1.18), by key. */
   pushes: Record<string, PushWatch>;
+}
+
+export interface RadioCompanionAlerts {
+  piezoSupported: boolean;
+  extLedSupported: boolean;
+  focusSupported: boolean;
+  reminderSupported: boolean;
+  status: CompanionAlertStatus | null;
 }
 
 /** What survives a disconnect, per radio. */
@@ -1305,6 +1329,7 @@ const EMPTY: SessionState = {
   sharedAt: null,
   peer: null,
   wifi: null,
+  companionAlerts: null,
   pushes: {},
 };
 
@@ -1967,8 +1992,9 @@ export class MeshSession {
       if (this.unreadHistory === key) this.readHistoryLater(key);
       else this.stopHistoryRetry();
       this.contactsKnown = persisted && (persisted.contactsCursor > 0 || Object.keys(persisted.contacts).length > 0) ? key : null;
-      this.set({ device, mcrs, self, ...this.restored(persisted), autoAdd: null, repeatFreqs: null, region: null, contactsFull: false, removing: null });
-      this.log("link", `connected to ${self.name} (${device.firmwareVersion}${mcrs ? `, MCRS v${mcrs.version}` : ""})`);
+      this.set({ device, mcrs, self, ...this.restored(persisted), autoAdd: null, repeatFreqs: null, region: null, contactsFull: false, removing: null, companionAlerts: null });
+      const extLabel = mcrs ? `, ${mcrs.version >= 4 ? "MCEP" : "MCRS"} v${mcrs.version}` : "";
+      this.log("link", `connected to ${self.name} (${device.firmwareVersion}${extLabel})`);
 
       await this.syncClock();
       // Ready once the radio has answered and its history is back: the link is
@@ -5851,6 +5877,11 @@ export class MeshSession {
       this.log("error", `Wi-Fi not read: ${(error as Error).message}`);
     }
     try {
+      await this.readCompanionAlerts(client);
+    } catch (error) {
+      this.log("error", `companion alerts not read: ${(error as Error).message}`);
+    }
+    try {
       await this.syncTimeZone(client);
     } catch (error) {
       this.log("error", `time zone not set: ${(error as Error).message}`);
@@ -5885,7 +5916,7 @@ export class MeshSession {
    * written since the radio last started stays marked as waiting for a restart.
    */
   async readWifi(client = this.need()): Promise<RadioWifi | null> {
-    if (!this.hasOwnCli()) {
+    if (!this.hasOwnCli() || (this.state.mcrs && !hasMcepFeature(this.state.mcrs, McepFeatureId.Wifi, 1))) {
       this.set({ wifi: null });
       return null;
     }
@@ -5937,6 +5968,90 @@ export class MeshSession {
     this.log("wifi", `Wi-Fi ${on ? "on" : "off"} from the radio's next start`);
     const wifi = this.state.wifi;
     if (wifi) this.set({ wifi: { ...wifi, enabled: on, pending: true } });
+  }
+
+  /**
+   * Companion-local sound & light alert settings over quiet CLI (`get alert`),
+   * gated by MCEP v4 `McepFeatureId.Alerts`.
+   */
+  async readCompanionAlerts(client = this.need()): Promise<RadioCompanionAlerts | null> {
+    const mcrs = this.state.mcrs;
+    if (!this.hasOwnCli() || !hasMcepFeature(mcrs, McepFeatureId.Alerts, 1)) {
+      this.set({ companionAlerts: null });
+      return null;
+    }
+    const base: RadioCompanionAlerts = {
+      piezoSupported: hasMcepFeature(mcrs, McepFeatureId.AlertPiezo, 1),
+      extLedSupported: hasMcepFeature(mcrs, McepFeatureId.AlertExtLed, 1),
+      focusSupported: hasMcepFeature(mcrs, McepFeatureId.AlertFocus, 1),
+      reminderSupported: hasMcepFeature(mcrs, McepFeatureId.AlertReminder, 1),
+      status: this.state.companionAlerts?.status ?? null,
+    };
+    const reply = await this.quietCli(client, "get alert");
+    const status = reply ? parseCliAlertStatus(reply) : null;
+    const next: RadioCompanionAlerts = { ...base, status };
+    this.set({ companionAlerts: next });
+    return next;
+  }
+
+  /** Applies companion alert profile (+ optional reminder) via quiet CLI and reads back to verify. */
+  async applyCompanionAlerts(draft: {
+    led: number;
+    tone: number;
+    pattern: number;
+    start: number;
+    end: number;
+    outputs: number;
+    reminderMinutes?: number | null;
+  }): Promise<CompanionAlertStatus> {
+    const client = this.need();
+    const cmd = formatCliSetAlert(
+      draft.led,
+      draft.tone,
+      draft.pattern,
+      draft.start,
+      draft.end,
+      draft.outputs,
+      draft.reminderMinutes,
+    );
+    if (!cmd) throw new Error("invalid companion alert settings");
+    const reply = await this.quietCli(client, cmd);
+    if (reply === null) throw new Error("radio rejected alert settings");
+    const refreshed = await this.readCompanionAlerts(client);
+    if (!refreshed?.status) throw new Error("radio did not confirm alert settings");
+    return refreshed.status;
+  }
+
+  /** Plays a one-shot preview of draft companion alert settings without saving. */
+  async previewCompanionAlerts(draft: {
+    led: number;
+    tone: number;
+    pattern: number;
+    outputs: number;
+  }): Promise<void> {
+    const client = this.need();
+    const cmd = formatCliAlertPreview(draft.led, draft.tone, draft.pattern, draft.outputs);
+    if (!cmd) throw new Error("invalid companion alert preview");
+    const reply = await this.quietCli(client, cmd);
+    if (reply === null) throw new Error("radio rejected alert preview");
+  }
+
+  /** Silences any currently sounding/blinking companion alert immediately. */
+  async stopCompanionAlerts(): Promise<void> {
+    const client = this.need();
+    await this.quietCli(client, "alert stop");
+  }
+
+  /** Reports focused private chat pubkey (or null) over BLE MCEP `0x70 0x07` to mute active-chat beeps. */
+  async setCompanionAlertFocus(publicKeyHex: string | null): Promise<void> {
+    if (!this.client || this.state.link?.kind !== "ble") return;
+    if (!hasMcepFeature(this.state.mcrs, McepFeatureId.AlertFocus, 1)) return;
+    const payload = publicKeyHex && /^[0-9a-f]{64}$/i.test(publicKeyHex) ? fromHex(publicKeyHex) : undefined;
+    try {
+      await this.client.mcrs(McrsSub.AlertFocus, payload);
+    } catch {
+      // Best-effort focus hint; never break chat navigation.
+    }
   }
 
   /**

@@ -11,25 +11,26 @@ data class CompanionAlerts(
     val outputs: Int = 0,
     val durable: Boolean = false,
     val profile: AlertProfile? = null,
-    val schema: Int = 0,
+    val piezoSupported: Boolean = false,
+    val extLedSupported: Boolean = false,
     val focusSupported: Boolean = false,
     val reminderSupported: Boolean = false,
     val reminderPhase: String = "",
     val reminder: CompanionReminder? = null
 ) {
-    /** Only options that the current INFO + GET negotiated; never guess a GPIO from a board name. */
+    /** Only options that the current MCEP features + CLI readback negotiated; never guess a GPIO. */
     val ledOptions: List<Int> get() = buildList {
         add(0)
-        if (schema in 1..2 && outputs and 1 != 0) add(1)
-        if (schema == 2 && outputs and 8 != 0) add(2)
+        if (outputs and 1 != 0) add(1)
+        if (extLedSupported && outputs and 8 != 0) add(2)
     }
-    /** A label for pattern 0 only, gated by the current connection's INFO + actual sound outputs. */
-    fun supportsTiny(info: McrsInfo?): Boolean {
-        val needed = (1L shl 18) or (1L shl 19) or (1L shl 20)
-        return link != 0L && discovery == "supported" && schema == 2 && profile != null &&
-            outputs and 6 != 0 && info != null && info.version >= 1 && info.board == 9 &&
-            info.role == 2 && (info.caps and needed) == needed
-    }
+
+    /** True whenever the connected companion advertises piezo alerts with sound outputs. */
+    fun supportsTiny(info: McrsInfo?): Boolean =
+        link != 0L && discovery == "supported" && piezoSupported && profile != null &&
+            outputs and 6 != 0 && info != null && info.role == 2 &&
+            info.hasFeature(McepFeatures.ALERT_PIEZO, 1)
+
     companion object {
         fun parse(json: JSONObject?): CompanionAlerts {
             if (json == null) return CompanionAlerts()
@@ -38,7 +39,7 @@ data class CompanionAlerts(
             val profile = if (p != null && p.length() == 7) {
                 val bytes = IntArray(7) { p.optInt(it, -1) }
                 if (bytes.any { it !in 0..255 }) null
-                else AlertProfile(bytes[0],bytes[1],bytes[2],bytes[3] or (bytes[4] shl 8),bytes[5] or (bytes[6] shl 8))
+                else AlertProfile(bytes[0], bytes[1], bytes[2], bytes[3] or (bytes[4] shl 8), bytes[5] or (bytes[6] shl 8))
             } else null
             val reminderSupported = json.optBoolean("reminderSupported")
             val reminder = json.optJSONObject("reminderReport")?.takeIf { reminderSupported }?.let {
@@ -47,9 +48,20 @@ data class CompanionAlerts(
                     CompanionReminder(minutes, it.optBoolean("durable"))
                 else null
             }
-            return CompanionAlerts(json.optLong("link"), json.optString("discovery"), json.optString("phase"),
-                r?.optInt("outputs") ?: 0, r?.optBoolean("durable") ?: false, profile, json.optInt("schema"),
-                json.optBoolean("focusSupported"), reminderSupported, json.optString("reminderPhase"), reminder)
+            return CompanionAlerts(
+                link = json.optLong("link"),
+                discovery = json.optString("discovery"),
+                phase = json.optString("phase"),
+                outputs = r?.optInt("outputs") ?: 0,
+                durable = r?.optBoolean("durable") ?: false,
+                profile = profile,
+                piezoSupported = json.optBoolean("piezoSupported"),
+                extLedSupported = json.optBoolean("extLedSupported"),
+                focusSupported = json.optBoolean("focusSupported"),
+                reminderSupported = reminderSupported,
+                reminderPhase = json.optString("reminderPhase"),
+                reminder = reminder
+            )
         }
     }
 }

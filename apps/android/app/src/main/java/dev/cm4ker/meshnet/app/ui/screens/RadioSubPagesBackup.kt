@@ -59,6 +59,7 @@ import dev.cm4ker.meshnet.app.model.DomainHelpers
 import dev.cm4ker.meshnet.app.model.MessageDirection
 import dev.cm4ker.meshnet.app.model.RelayShareStatus
 import dev.cm4ker.meshnet.app.model.RestorePlanSummary
+import dev.cm4ker.meshnet.app.model.McepFeatures
 import dev.cm4ker.meshnet.app.model.SessionSnapshot
 import dev.cm4ker.meshnet.app.model.SessionStatus
 import dev.cm4ker.meshnet.app.radio.BleRelayServer
@@ -1829,7 +1830,8 @@ internal fun ConnectionSubPage(
     val online = snapshot.status == SessionStatus.READY
     val dev = snapshot.deviceInfo
     val fw = dev?.firmwareVerCode ?: 0
-    val hasWifi = snapshot.wifiState != null || fw >= 14
+    val hasWifi = snapshot.wifiState != null ||
+        (snapshot.mcrs?.hasFeature(McepFeatures.WIFI, 1) ?: (fw >= 14))
     val isBleLink = transportLabel?.startsWith("BLE", ignoreCase = true) == true ||
         transportLabel?.contains("Bluetooth", ignoreCase = true) == true
 

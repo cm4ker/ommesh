@@ -1,4 +1,5 @@
 import { useRef, useSyncExternalStore } from "react";
+import { hasMcepFeature, McepFeatureId } from "@meshnet/meshcore";
 import { useBackupSaved } from "../lib/backup/run.js";
 import { useBatteryType } from "../lib/batteryType.js";
 import { useFollowStatus } from "../lib/followPhone.js";
@@ -217,6 +218,7 @@ export function RadioHome({ selected, consoleOpen = false }: { selected: RadioPa
         <Group title={t("radio.home.thisRadio")}>
           {row("name", <PersonIcon size={17} />, self?.name)}
           {row("frequency", <RadioIcon size={17} />, self ? t("radio.home.presetPower", { preset: presetName(self), tx: self.txPower }) : undefined)}
+          {hasMcepFeature(state.mcrs, McepFeatureId.Alerts, 1) ? row("companionAlerts", <BellIcon size={17} />) : null}
           {row("readings", <GaugeIcon size={17} />, [mv === null ? null : cell === "none" ? battery(mv) : `${batteryPercent(mv, cell)}%`, own ? readingsSummary(own.readings, units) : null].filter(Boolean).join(" · ") || undefined)}
           {row("contacts", <UsersIcon size={17} />, contactsValue)}
           {row("privacy", <ShieldIcon size={17} />, self ? (placeOpen(self, gps) ? t("radio.privacy.placeShown") : t("radio.privacy.placeHidden")) : undefined)}

@@ -186,6 +186,28 @@ fn mcrs_and_frames_decode() {
     let info = read_mcrs_info(&info_raw).unwrap();
     assert_eq!(info.product_version, "0.9.0");
     assert!(has_mcrs_cap(Some(&info), CAP_PEER_DATA));
+    assert!(info.has_feature(meshcore_protocol::mcrs::FEAT_PEER_DATA, 1));
+
+    // MCEP v4 wire format (versioned feature list, no legacy u32 caps on wire)
+    let mut v4_raw = vec![SUB_INFO, 4, BOARD_HELTEC_V4, ROLE_COMPANION];
+    v4_raw.extend_from_slice(&42u32.to_le_bytes());
+    v4_raw.push(11);
+    v4_raw.extend_from_slice(b"ommesh-fw 1");
+    v4_raw.push(3); // 3 features
+    v4_raw.extend_from_slice(&[
+        meshcore_protocol::mcrs::FEAT_PEER_DATA, 1,
+        meshcore_protocol::mcrs::FEAT_ALERTS, 1,
+        meshcore_protocol::mcrs::FEAT_ALERT_PIEZO, 1,
+    ]);
+    let v4 = read_mcrs_info(&v4_raw).unwrap();
+    assert_eq!(v4.version, 4);
+    assert_eq!(v4.counter, 42);
+    assert_eq!(v4.product_version, "ommesh-fw 1");
+    assert_eq!(v4.features.len(), 3);
+    assert!(v4.has_feature(meshcore_protocol::mcrs::FEAT_ALERTS, 1));
+    assert!(v4.has_feature(meshcore_protocol::mcrs::FEAT_ALERT_PIEZO, 1));
+    assert!(!v4.has_feature(meshcore_protocol::mcrs::FEAT_ALERT_EXT_LED, 1));
+    assert!(has_mcrs_cap(Some(&v4), CAP_PEER_DATA));
 
     let body = encode_send_peer_data_body(&[1, 2, 3, 4, 5, 6], 256, &[9, 8], 0, 1000).unwrap();
     assert_eq!(body.len(), 1 + 4 + 6 + 2 + 2);

@@ -108,47 +108,47 @@ private fun rememberCompanionBuzzerWiring(snapshot: SessionSnapshot): CompanionB
     }
 }
 
-/** Fixed RadioScreen title-bar action, bound to verified radio readback only. */
+/** Top-of-page master switch card for the companion piezo buzzer (replaces header switch). */
 @Composable
-internal fun CompanionBuzzerHeaderAction(snapshot: SessionSnapshot, controller: OmmeshController?) {
-    val live = snapshot.companionAlerts
-    val profile = live.profile
-    if (snapshot.status != SessionStatus.READY || live.discovery != "supported" ||
-        live.link == 0L || profile == null || controller == null) return
-    val modes = buzzerWiringModes(live.outputs)
-    if (modes.isEmpty()) return
-    val wiring = rememberCompanionBuzzerWiring(snapshot)
-    val enabled = profile.tone != 0
+private fun CompanionBuzzerSwitchCard(
+    live: CompanionAlerts,
+    current: AlertProfile,
+    modes: List<Int>,
+    wiring: CompanionBuzzerWiring,
+    request: ((Long, Int, ByteArray) -> Unit)?
+) {
+    if (!live.piezoSupported || modes.isEmpty()) return
+    val enabled = current.tone != 0
     val restore = wiring.mode.takeIf { it in modes } ?: modes.singleOrNull()
-    val available = live.phase != "busy" && live.phase != "unverified" &&
+    val available = request != null && live.phase != "busy" && live.phase != "unverified" &&
         live.reminderPhase != "busy" && (enabled || restore != null)
-    val label = when {
-        enabled -> tr("Выключить зуммер", "Mute buzzer")
-        restore == null -> tr("Зуммер: сначала выберите схему подключения", "Buzzer: choose the wiring first")
-        else -> tr("Включить зуммер", "Enable buzzer")
+    val hint = when {
+        !enabled && restore == null -> tr(
+            "Сначала выберите схему подключения зуммера ниже.",
+            "Choose the buzzer wiring option below first."
+        )
+        else -> tr(
+            "Включает или глушит пищалку на радио без сброса схемы подключения.",
+            "Enables or mutes the radio piezo without clearing the wiring choice."
+        )
     }
-    val c = LocalOmmeshColors.current
-    Text(
-        tr("Зуммер", "Buzzer"),
-        color = if (c.look == ThemeLook.CLASSIC) c.accentContrast else c.text,
-        fontSize = 12.sp,
-        maxLines = 1
-    )
-    OmmeshSwitch(
-        checked = enabled,
-        onCheckedChange = { on ->
-            if (available && on != enabled) {
-                val tone = if (on) restore else 0
-                if (tone != null) {
-                    if (enabled && profile.tone in modes) wiring.rememberMode(profile.tone)
-                    // Never save any settings from the form's unsaved draft.
-                    controller.companionAlerts(live.link, 1, profile.copy(tone = tone).bytes())
+    OmmeshGroup {
+        OmmeshSwitchRow(
+            label = tr("Звук (зуммер)", "Sound (buzzer)"),
+            hint = hint,
+            checked = enabled,
+            disabled = !available,
+            onCheckedChange = { on ->
+                if (available && on != enabled) {
+                    val tone = if (on) restore else 0
+                    if (tone != null) {
+                        if (enabled && current.tone in modes) wiring.rememberMode(current.tone)
+                        request?.invoke(live.link, 1, current.copy(tone = tone).bytes())
+                    }
                 }
             }
-        },
-        modifier = Modifier.semantics { contentDescription = label },
-        enabled = available
-    )
+        )
+    }
 }
 
 @Composable
@@ -182,7 +182,7 @@ internal fun CompanionAlertsContents(snapshot: SessionSnapshot, request: ((Long,
 
     // Only one initial GET per screen/connection. Never retry a failed write or preview automatically.
     val busy = live.phase == "busy" || live.reminderPhase == "busy"
-    LaunchedEffect(request, link, live.schema, live.reminderSupported) {
+    LaunchedEffect(request, link, live.piezoSupported, live.extLedSupported, live.reminderSupported) {
         if (!busy) request?.invoke(link, CompanionSettingsAction.REFRESH, byteArrayOf())
     }
     val current = live.profile
@@ -200,7 +200,7 @@ internal fun CompanionAlertsContents(snapshot: SessionSnapshot, request: ((Long,
     LaunchedEffect(link, current.tone, modes) {
         if (current.tone in modes) wiring.rememberMode(current.tone)
     }
-    key(link, live.schema) {
+    key(link, live.piezoSupported, live.extLedSupported) {
         val wiredMode = current.tone.takeIf { it in modes }
             ?: wiring.mode.takeIf { it in modes } ?: modes.singleOrNull() ?: 0
         val reported = AlertFormDraft.from(current).copy(tone = wiredMode)
@@ -247,6 +247,7 @@ internal fun CompanionAlertsContents(snapshot: SessionSnapshot, request: ((Long,
             minutes.takeIf { wantsReminder }
         ) else null
 
+        CompanionBuzzerSwitchCard(live, current, modes, wiring, request)
         if (live.reminderSupported) CompanionReminderContents(live, reminderDraft, editing) { change ->
             reminderBaseline?.let { reportedReminder ->
                 val latest = reminderEditor?.withReport(link, reportedReminder)
@@ -283,7 +284,7 @@ internal fun CompanionAlertsContents(snapshot: SessionSnapshot, request: ((Long,
                     },
                     hint = t096WiringHint(tiny, displayedMode)
                         ?: if (current.tone == 0 && wiredMode == 0)
-                            tr("Выберите схему, затем включите звук в шапке.", "Choose the wiring, then enable sound in the header.")
+                            tr("Выберите схему, затем включите звук выше.", "Choose the wiring, then enable sound above.")
                         else null,
                     disabled = !editing,
                     onSelect = { selected ->
@@ -301,6 +302,12 @@ internal fun CompanionAlertsContents(snapshot: SessionSnapshot, request: ((Long,
                 label = tr("Как подключить", "How to wire"),
                 hint = guide.boardName,
                 onClick = { wiringGuideOpen = true }
+            )
+            OmmeshLinkRow(
+                icon = OmmeshIcons.External,
+                label = tr("Схема распайки (GitHub)", "Soldering diagram (GitHub)"),
+                hint = guide?.boardName ?: tr("Все 10 плат ommesh-fw", "All 10 ommesh-fw boards"),
+                onClick = { uri.openUri(guide?.guideUrl ?: CompanionWiringGuide.ALL_BOARDS_GUIDE_URL) }
             )
             if (live.outputs != 0) OmmeshSelectRow(label = tr("Рисунок сигнала", "Signal pattern"), value = edit.pattern, disabled = !editing,
                 options = (0..2).map { OmmeshSelectOption(it, alertPatternLabel(it, tiny)) }, onSelect = { update { copy(pattern = it) } })
@@ -514,6 +521,15 @@ private fun CompanionWiringSheet(
                 else -> null
             }
             boardNote?.let { Text(it, color = c.textMuted, fontSize = 13.sp) }
+            val sheetUri = LocalUriHandler.current
+            OmmeshGroup(modifier = Modifier.padding(top = 12.dp)) {
+                OmmeshLinkRow(
+                    icon = OmmeshIcons.External,
+                    label = tr("Открыть схему распайки (GitHub)", "Open soldering diagram (GitHub)"),
+                    hint = guide.boardName,
+                    onClick = { sheetUri.openUri(guide.guideUrl) }
+                )
+            }
         }
     }
 }

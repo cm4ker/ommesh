@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { ByteWriter, fromHex, fromUtf8, toHex } from "./protocol/bytes.js";
 import { AdvType, Cmd, ContactFlag, ErrCode, Push, ReqType, Resp, TxtType } from "./protocol/codes.js";
-import { MCRS_VERSION, McrsBoard, McrsCap, McrsRole, McrsSub } from "./protocol/mcrs.js";
+import { MCRS_VERSION, McepFeatureId, McrsBoard, McrsCap, McrsRole, McrsSub } from "./protocol/mcrs.js";
 import { groupDataPayload, groupTextPayload, heardGroupTextPayload } from "./protocol/group.js";
 import { crockford, decodeReaction, encodeReaction, messageHash, REACTION_DATA_TYPE } from "./protocol/reaction.js";
 import { PEER_ENTRY, PEER_HELLO, peerEntry, peerKeep, peerSaved, readMarkOf, readMarkValue, textHash } from "./protocol/peer.js";
@@ -4461,6 +4461,13 @@ test("meshcore-rs companion reports MCRS version, build and capabilities at conn
     counter: 168,
     caps,
     productVersion: "0.9.0",
+    features: [
+      { id: McepFeatureId.Screen, version: 1 },
+      { id: McepFeatureId.Led, version: 1 },
+      { id: McepFeatureId.Wifi, version: 1 },
+      { id: McepFeatureId.Ota, version: 1 },
+      { id: McepFeatureId.TimeSync, version: 1 },
+    ],
   });
   await session.disconnect();
 });
@@ -4506,6 +4513,11 @@ test("requestNodeMcrs queries a remote repeater over LoRa and forgetNode clears 
     counter: 170,
     caps,
     productVersion: "0.9.0",
+    features: [
+      { id: McepFeatureId.Ota, version: 1 },
+      { id: McepFeatureId.TimeSync, version: 1 },
+      { id: McepFeatureId.Powersaving, version: 1 },
+    ],
     at: 1_700_000_000_000,
   });
   assert.deepEqual(session.getState().nodeMcrs[bobKey], info);

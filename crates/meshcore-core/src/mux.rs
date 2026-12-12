@@ -823,13 +823,6 @@ pub fn takes(command: &[u8], answer: &[u8]) -> bool {
         CMD_GET_ALLOWED_REPEAT_FREQ => &[RESP_ALLOWED_REPEAT_FREQ],
         CMD_GET_DEFAULT_FLOOD_SCOPE => &[RESP_DEFAULT_FLOOD_SCOPE],
         CMD_RUN_CLI_COMMAND => &[RESP_CLI_REPLY],
-        CMD_MCRS if matches!(command.get(1),
-            Some(&meshcore_protocol::alerts::SUB) | Some(&meshcore_protocol::alerts::REMINDER_SUB)) =>
-        {
-            // Profile operations share a subopcode. A delayed or unsolicited reply from
-            // another operation/schema may not release the command for a different client.
-            return code == RESP_MCRS && command.len() >= 4 && command.get(1..4) == answer.get(1..4);
-        }
         CMD_MCRS => return code == RESP_MCRS && command.get(1) == answer.get(1),
         CMD_EXPORT_PRIVATE_KEY => &[RESP_PRIVATE_KEY, RESP_DISABLED],
         CMD_IMPORT_PRIVATE_KEY => &[RESP_OK, RESP_DISABLED],
@@ -1866,16 +1859,10 @@ mod tests {
     }
 
     #[test]
-    fn companion_alert_operations_cannot_complete_each_others_mux_requests() {
-        use meshcore_protocol::alerts::{GET, REMINDER_SCHEMA, REMINDER_SUB, SET, SUB, TEST, V1, V2};
-        assert!(takes(&[CMD_MCRS, SUB, V2, GET], &[RESP_MCRS, SUB, V2, GET]));
-        assert!(!takes(&[CMD_MCRS, SUB, V2, GET], &[RESP_MCRS, SUB, V2, TEST]));
-        assert!(!takes(&[CMD_MCRS, SUB, V2, GET], &[RESP_MCRS, SUB, V1, GET]));
-        assert!(!takes(&[CMD_MCRS, SUB, V2, GET], &[RESP_MCRS, SUB, V2]));
-        assert!(!takes(&[CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0],
-            &[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, GET, 2, 0, 1]));
-        assert!(takes(&[CMD_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0],
-            &[RESP_MCRS, REMINDER_SUB, REMINDER_SCHEMA, SET, 2, 0, 1]));
+    fn companion_alert_focus_matches_mcep_subopcode_in_mux() {
+        use meshcore_protocol::alerts::FOCUS_SUB;
+        assert!(takes(&[CMD_MCRS, FOCUS_SUB], &[RESP_MCRS, FOCUS_SUB]));
+        assert!(!takes(&[CMD_MCRS, FOCUS_SUB], &[RESP_MCRS, 0]));
     }
 
     #[test]

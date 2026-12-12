@@ -5,16 +5,20 @@
 import * as wasm from "@meshnet/meshcore-wasm";
 import { unixNow } from "./bytes.js";
 
-/** Highest `MCRS` extension protocol version this client understands. */
+/** Highest `MCEP` extension protocol version this client understands. */
+export const MCEP_VERSION = 4;
+/** Legacy alias for MCEP_VERSION. */
 export const MCRS_VERSION = 3;
 
 /** Vendor opcode shared by companion frames (`Cmd.Mcrs` / `Resp.Mcrs`) and LoRa binary requests (`ReqType.Mcrs`). */
 export const MCRS_OPCODE = 0x70;
+export const MCEP_OPCODE = MCRS_OPCODE;
 
-/** Unprompted push opcode (`0xE0`) from a `meshcore-rs` companion. */
+/** Unprompted push opcode (`0xE0`) from a `meshcore-rs` / `ommesh-fw` companion. */
 export const MCRS_PUSH_OPCODE = 0xe0;
+export const MCEP_PUSH_OPCODE = MCRS_PUSH_OPCODE;
 
-/** Maximum binary payload size of an MCRS v2 peer datagram (`TXT_TYPE_PEER_DATA`). */
+/** Maximum binary payload size of an MCEP peer datagram (`TXT_TYPE_PEER_DATA`). */
 export const MAX_PEER_DATA_LEN = 150;
 
 export const McrsSub = {
@@ -23,6 +27,33 @@ export const McrsSub = {
   SyncPeerData: 0x02,
   PeerDataWaiting: 0x03,
   AclPage: 0x04,
+  Screen: 0x05,
+  AlertFocus: 0x07,
+} as const;
+
+export const McepFeatureId = {
+  Screen: 0x01,
+  Led: 0x02,
+  Gps: 0x03,
+  Wifi: 0x04,
+  FemLna: 0x05,
+  AdcMult: 0x06,
+  Ota: 0x07,
+  Rollback: 0x08,
+  TimeSync: 0x09,
+  Sensors: 0x0a,
+  Room: 0x0b,
+  BleOta: 0x0c,
+  WifiOta: 0x0d,
+  Powersaving: 0x0e,
+  Mqtt: 0x0f,
+  PeerData: 0x10,
+  AclPages: 0x11,
+  Alerts: 0x12,
+  AlertPiezo: 0x13,
+  AlertExtLed: 0x14,
+  AlertFocus: 0x15,
+  AlertReminder: 0x16,
 } as const;
 
 export const McrsCap = {
@@ -64,6 +95,11 @@ export const McrsRole = {
   Companion: 2,
 } as const;
 
+export interface McepFeature {
+  id: number;
+  version: number;
+}
+
 export interface McrsInfo {
   version: number;
   board: number;
@@ -71,6 +107,19 @@ export interface McrsInfo {
   counter: number;
   caps: number;
   productVersion: string;
+  features?: McepFeature[];
+}
+
+export interface CompanionAlertStatus {
+  outputs: number;
+  durable: boolean;
+  led: number;
+  tone: number;
+  pattern: number;
+  start: number;
+  end: number;
+  reminderMinutes: number;
+  reminderDurable: boolean;
 }
 
 export function isMeshCoreRsVersion(firmwareVersion: string | null | undefined): boolean {
@@ -83,6 +132,42 @@ export function hasMcrsVersion(info: McrsInfo | null | undefined, minVersion = 1
 
 export function hasMcrsCap(info: McrsInfo | null | undefined, mask: number): boolean {
   return wasm.hasMcrsCap(info ?? null, mask >>> 0);
+}
+
+export function mcepFeatureVersion(info: McrsInfo | null | undefined, featId: number): number {
+  return wasm.mcepFeatureVersion(info ?? null, featId & 0xff);
+}
+
+export function hasMcepFeature(info: McrsInfo | null | undefined, featId: number, minVersion = 1): boolean {
+  return wasm.hasMcepFeature(info ?? null, featId & 0xff, minVersion & 0xff);
+}
+
+export function parseCliAlertStatus(raw: string): CompanionAlertStatus | null {
+  return (wasm.parseCliAlertStatus(raw) as CompanionAlertStatus | null) ?? null;
+}
+
+export function formatCliSetAlert(
+  led: number,
+  tone: number,
+  pattern: number,
+  start: number,
+  end: number,
+  outputs: number,
+  reminderMinutes?: number | null,
+): string | null {
+  return wasm.formatCliSetAlert(
+    led & 0xff,
+    tone & 0xff,
+    pattern & 0xff,
+    start & 0xffff,
+    end & 0xffff,
+    outputs & 0xff,
+    reminderMinutes == null ? undefined : reminderMinutes & 0xffff,
+  ) ?? null;
+}
+
+export function formatCliAlertPreview(led: number, tone: number, pattern: number, outputs: number): string | null {
+  return wasm.formatCliAlertPreview(led & 0xff, tone & 0xff, pattern & 0xff, outputs & 0xff) ?? null;
 }
 
 export function mcrsBoardName(board: number): string | null {

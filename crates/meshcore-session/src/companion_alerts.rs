@@ -1,9 +1,11 @@
 use super::*;
 use meshcore_protocol::alerts::{self, ReminderReport, Report};
+use meshcore_protocol::mcrs::{
+    has_feature, FEAT_ALERTS, FEAT_ALERT_EXT_LED, FEAT_ALERT_FOCUS, FEAT_ALERT_PIEZO,
+    FEAT_ALERT_REMINDER, ROLE_COMPANION,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const FOCUS_CAP: u32 = 1 << 21;
-const FOCUS_SUB: u8 = 0x07;
 const FOCUS_LOCAL_OP: u8 = 4;
 const REMINDER_GET_LOCAL_OP: u8 = 5;
 const REMINDER_SET_LOCAL_OP: u8 = 6;
@@ -17,7 +19,8 @@ static NEXT_LINK: AtomicU32 = AtomicU32::new(1);
 #[serde(rename_all = "camelCase")]
 pub struct AlertStatus {
     pub link: u32,
-    pub schema: u8, // selected only from the current INFO response
+    pub piezo_supported: bool,
+    pub ext_led_supported: bool,
     pub focus_supported: bool,
     pub reminder_supported: bool,
     pub reminder_phase: &'static str,
@@ -35,63 +38,61 @@ impl MeshSession {
             ..Default::default()
         };
     }
+
     pub(super) fn alerts_discovered(&mut self, info: Option<&McrsInfo>) {
         if self.alerts.link == 0 {
             return;
         }
-        let schema = match info {
-            Some(i)
-                if i.role == meshcore_protocol::mcrs::ROLE_COMPANION
-                    && i.version >= 1
-                    && meshcore_protocol::mcrs::mcrs_board_name(i.board).is_some()
-                    && has_mcrs_cap(Some(i), alerts::CAP) =>
-            {
-                use meshcore_protocol::mcrs::*;
-                // D320 advertises this profile for known companion mappings. Keep
-                // legacy T096 support and do not probe v2 on unknown/older boards.
-                let public_external_profile = has_mcrs_cap(Some(i), alerts::CAP_OFFLINE_REPEAT)
-                    && matches!(i.board, BOARD_HELTEC_V4 | BOARD_HELTEC_V3 | BOARD_XIAO_C6
-                        | BOARD_T_ECHO | BOARD_PRO_MICRO | BOARD_HELTEC_T114 | BOARD_T3S3);
-                if has_mcrs_cap(Some(i), alerts::CAP_EXTERNAL_LED)
-                    && (i.board == BOARD_HELTEC_T096 || public_external_profile)
-                {
-                    alerts::V2
-                } else {
-                    alerts::V1
-                }
-            }
-            _ => 0,
-        };
-        // Never reuse a previous shape/output mask, including across INFO changes on one link.
-        let schema_changed = self.alerts.schema != schema;
-        if schema_changed || schema == 0 {
+        let supported = info.is_some_and(|i| {
+            i.role == ROLE_COMPANION && has_feature(Some(i), FEAT_ALERTS, 1)
+        });
+        let piezo_supported = supported && has_feature(info, FEAT_ALERT_PIEZO, 1);
+        let ext_led_supported = supported && has_feature(info, FEAT_ALERT_EXT_LED, 1);
+        let focus_supported = supported && has_feature(info, FEAT_ALERT_FOCUS, 1);
+        let reminder_supported = supported && has_feature(info, FEAT_ALERT_REMINDER, 1);
+
+        let caps_changed = !supported
+            || self.alerts.piezo_supported != piezo_supported
+            || self.alerts.ext_led_supported != ext_led_supported
+            || self.alerts.reminder_supported != reminder_supported;
+        if caps_changed {
             self.alerts.report = None;
             self.alerts.phase = "";
-        }
-        self.alerts.schema = schema;
-        self.alerts.focus_supported = schema == alerts::V2 && has_mcrs_cap(info, FOCUS_CAP)
-            && info.is_some_and(|i| i.board == meshcore_protocol::mcrs::BOARD_HELTEC_T096);
-        // Both capabilities use the same local timer command. Neither negotiates message transport.
-        let reminder_supported = schema != 0
-            && (has_mcrs_cap(info, alerts::CAP_OFFLINE_REPEAT)
-                || has_mcrs_cap(info, alerts::CAP_REMINDER));
-        if schema_changed || !reminder_supported || self.alerts.reminder_supported != reminder_supported {
             self.alerts.reminder_report = None;
             self.alerts.reminder_phase = "";
         }
+        self.alerts.piezo_supported = piezo_supported;
+        self.alerts.ext_led_supported = ext_led_supported;
+        self.alerts.focus_supported = focus_supported;
         self.alerts.reminder_supported = reminder_supported;
-        self.alerts.discovery = if schema != 0 {
+        self.alerts.discovery = if supported {
             "supported"
         } else {
             "unsupported"
         };
     }
+
     pub(super) fn alerts_discovery_failed(&mut self) {
         self.alerts = AlertStatus {
             link: self.alerts.link,
             discovery: "unverified",
             ..Default::default()
         };
+    }
+
+    fn alert_cli_busy(&self) -> bool {
+        self.pending.values().any(|p| {
+            matches!(
+                p,
+                PendingOp::QuietCli {
+                    kind: QuietCliKind::AlertGet { .. }
+                        | QuietCliKind::AlertSet { .. }
+                        | QuietCliKind::AlertPreview { .. }
+                        | QuietCliKind::AlertStop { .. },
+                    ..
+                }
+            )
+        })
     }
 
     pub fn companion_alerts(
@@ -101,275 +102,296 @@ impl MeshSession {
         draft: &[u8],
         now_ms: i64,
     ) -> Vec<SessionEffect> {
-        let mut out = vec![];
-        if matches!(op, SETTINGS_GET_LOCAL_OP | SETTINGS_SET_LOCAL_OP) {
-            return self.companion_settings(link, op, draft, now_ms);
-        }
-        if matches!(op, REMINDER_GET_LOCAL_OP | REMINDER_SET_LOCAL_OP) {
-            let wire_op = if op == REMINDER_GET_LOCAL_OP { alerts::GET } else { alerts::SET };
-            return self.companion_reminder(link, wire_op, draft, now_ms);
-        }
+        let mut out = Vec::new();
         if op == FOCUS_LOCAL_OP {
-            if link == 0 || self.alerts.link != link || !self.alerts.focus_supported
-                || self.status != SessionStatus::Ready || !matches!(draft.len(), 0 | 32)
+            if link == 0
+                || self.alerts.link != link
+                || !self.alerts.focus_supported
+                || self.status != SessionStatus::Ready
+                || !matches!(draft.len(), 0 | 32)
             {
                 return out;
             }
             if let Some(client) = self.client.as_mut() {
-                let mut body = Vec::with_capacity(draft.len() + 1);
-                body.push(1);
-                body.extend_from_slice(draft);
-                let (_, effects) = client.enqueue_mcrs(FOCUS_SUB, Some(&body));
+                let payload = if draft.is_empty() { None } else { Some(draft) };
+                let (_, effects) = client.enqueue_mcrs(alerts::FOCUS_SUB, payload);
                 self.translate_client_effects(effects, now_ms, &mut out);
             }
             return out;
         }
+
         if link == 0
             || self.alerts.link != link
             || self.alerts.discovery != "supported"
             || self.status != SessionStatus::Ready
             || self.self_info.is_none()
-            || self
-                .pending
-                .values()
-                .any(|p| matches!(p, PendingOp::CompanionAlerts { .. }))
+            || !self.has_own_cli()
+            || self.alert_cli_busy()
         {
             return out;
         }
-        if op != alerts::GET
-            && (self.alerts.report.is_none() || self.alerts.phase == "unverified")
-        {
-            return out;
-        }
-        let outputs = self.alerts.report.as_ref().map_or(0, |r| r.outputs);
-        if let Some(body) = alerts::request(self.alerts.schema, op, draft, outputs) {
-            let expected = if op == alerts::SET {
-                draft.try_into().ok()
-            } else {
-                None
-            };
-            self.queue_alert_op(link, op, expected, &body, now_ms, &mut out);
-            self.alerts.phase = "busy";
-            out.push(SessionEffect::MetaChanged);
-        }
-        out
-    }
-    /// One local UI operation; never sends a combined command over BLE.
-    /// Both lanes reserve their pending operation before returning to the UI;
-    /// the same MeshClient serializes the original wire commands and readbacks.
-    fn companion_settings(
-        &mut self,
-        link: u32,
-        op: u8,
-        draft: &[u8],
-        now_ms: i64,
-    ) -> Vec<SessionEffect> {
-        let mut out = vec![];
-        if link == 0 || self.alerts.link != link || self.alerts.discovery != "supported"
-            || self.status != SessionStatus::Ready || self.self_info.is_none() || self.client.is_none()
-            || self.pending.values().any(|p| matches!(
-                p, PendingOp::CompanionAlerts { .. } | PendingOp::CompanionReminder { .. }
-            ))
-        {
-            return out;
-        }
-        if op == SETTINGS_GET_LOCAL_OP {
-            if !draft.is_empty() { return out; }
-            out.extend(self.companion_alerts(link, alerts::GET, &[], now_ms));
-            if self.reminder_on_link(link) {
-                out.extend(self.companion_reminder(link, alerts::GET, &[], now_ms));
+
+        match op {
+            alerts::GET | SETTINGS_GET_LOCAL_OP | REMINDER_GET_LOCAL_OP => {
+                if !draft.is_empty() {
+                    return out;
+                }
+                self.alerts.phase = "busy";
+                if self.alerts.reminder_supported {
+                    self.alerts.reminder_phase = "busy";
+                }
+                self.enqueue_quiet_cli("get alert", QuietCliKind::AlertGet { link }, now_ms, &mut out);
+                out.push(SessionEffect::MetaChanged);
             }
-            return out;
-        }
-        let Some((&mask, bytes)) = draft.split_first() else { return out; };
-        let (profile, reminder) = match mask {
-            1 if bytes.len() == 7 => (Some(bytes), None),
-            2 if bytes.len() == 2 => (None, Some(bytes)),
-            3 if bytes.len() == 9 => (Some(&bytes[..7]), Some(&bytes[7..])),
-            _ => return out,
-        };
-        // A bad draft/unsupported lane must not partially apply the other lane.
-        if profile.is_some_and(|p| self.alerts.phase == "unverified" ||
-            self.alerts.report.as_ref().is_none_or(|r|
-                alerts::request(self.alerts.schema, alerts::SET, p, r.outputs).is_none()))
-            || reminder.is_some_and(|m| !self.reminder_on_link(link) ||
-                self.alerts.reminder_report.is_none() || self.alerts.reminder_phase == "unverified" ||
-                alerts::reminder_request(alerts::SET, m).is_none())
-        {
-            return out;
-        }
-        if let Some(p) = profile {
-            out.extend(self.companion_alerts(link, alerts::SET, p, now_ms));
-        }
-        if let Some(m) = reminder {
-            out.extend(self.companion_reminder(link, alerts::SET, m, now_ms));
+            alerts::SET => {
+                let Some(outputs) = self.alerts.report.as_ref().map(|r| r.outputs) else {
+                    return out;
+                };
+                if self.alerts.phase == "unverified" {
+                    return out;
+                }
+                let Ok(profile) = <[u8; 7]>::try_from(draft) else {
+                    return out;
+                };
+                let Some(cmd) = alerts::format_cli_set_alert(&profile, outputs, None) else {
+                    return out;
+                };
+                self.alerts.phase = "busy";
+                self.enqueue_quiet_cli(
+                    &cmd,
+                    QuietCliKind::AlertSet {
+                        link,
+                        expected_profile: Some(profile),
+                        expected_reminder: None,
+                    },
+                    now_ms,
+                    &mut out,
+                );
+                out.push(SessionEffect::MetaChanged);
+            }
+            REMINDER_SET_LOCAL_OP => {
+                if !self.alerts.reminder_supported
+                    || self.alerts.reminder_report.is_none()
+                    || self.alerts.reminder_phase == "unverified"
+                {
+                    return out;
+                }
+                let Ok(bytes) = <[u8; 2]>::try_from(draft) else {
+                    return out;
+                };
+                let mins = u16::from_le_bytes(bytes);
+                let Some(cmd) = alerts::format_cli_set_reminder(mins) else {
+                    return out;
+                };
+                self.alerts.reminder_phase = "busy";
+                self.enqueue_quiet_cli(
+                    &cmd,
+                    QuietCliKind::AlertSet {
+                        link,
+                        expected_profile: None,
+                        expected_reminder: Some(mins),
+                    },
+                    now_ms,
+                    &mut out,
+                );
+                out.push(SessionEffect::MetaChanged);
+            }
+            SETTINGS_SET_LOCAL_OP => {
+                let Some((&mask, bytes)) = draft.split_first() else {
+                    return out;
+                };
+                let (profile_slice, rem_slice) = match mask {
+                    1 if bytes.len() == 7 => (Some(bytes), None),
+                    2 if bytes.len() == 2 => (None, Some(bytes)),
+                    3 if bytes.len() == 9 => (Some(&bytes[..7]), Some(&bytes[7..])),
+                    _ => return out,
+                };
+                let expected_profile = match profile_slice {
+                    Some(p) => {
+                        if self.alerts.phase == "unverified" {
+                            return out;
+                        }
+                        let Ok(arr) = <[u8; 7]>::try_from(p) else {
+                            return out;
+                        };
+                        Some(arr)
+                    }
+                    None => None,
+                };
+                let expected_reminder = match rem_slice {
+                    Some(m) => {
+                        if !self.alerts.reminder_supported
+                            || self.alerts.reminder_report.is_none()
+                            || self.alerts.reminder_phase == "unverified"
+                        {
+                            return out;
+                        }
+                        let Ok(arr) = <[u8; 2]>::try_from(m) else {
+                            return out;
+                        };
+                        Some(u16::from_le_bytes(arr))
+                    }
+                    None => None,
+                };
+                let cmd = match (expected_profile, expected_reminder) {
+                    (Some(p), rem) => {
+                        let Some(outputs) = self.alerts.report.as_ref().map(|r| r.outputs) else {
+                            return out;
+                        };
+                        let Some(c) = alerts::format_cli_set_alert(&p, outputs, rem) else {
+                            return out;
+                        };
+                        self.alerts.phase = "busy";
+                        if rem.is_some() {
+                            self.alerts.reminder_phase = "busy";
+                        }
+                        c
+                    }
+                    (None, Some(mins)) => {
+                        let Some(c) = alerts::format_cli_set_reminder(mins) else {
+                            return out;
+                        };
+                        self.alerts.reminder_phase = "busy";
+                        c
+                    }
+                    (None, None) => return out,
+                };
+                self.enqueue_quiet_cli(
+                    &cmd,
+                    QuietCliKind::AlertSet {
+                        link,
+                        expected_profile,
+                        expected_reminder,
+                    },
+                    now_ms,
+                    &mut out,
+                );
+                out.push(SessionEffect::MetaChanged);
+            }
+            alerts::TEST => {
+                let Some(outputs) = self.alerts.report.as_ref().map(|r| r.outputs) else {
+                    return out;
+                };
+                if self.alerts.phase == "unverified" {
+                    return out;
+                }
+                let Ok(profile) = <[u8; 7]>::try_from(draft) else {
+                    return out;
+                };
+                let Some(cmd) = alerts::format_cli_preview(&profile, outputs) else {
+                    return out;
+                };
+                self.alerts.phase = "busy";
+                self.enqueue_quiet_cli(
+                    &cmd,
+                    QuietCliKind::AlertPreview { link },
+                    now_ms,
+                    &mut out,
+                );
+                out.push(SessionEffect::MetaChanged);
+            }
+            alerts::SILENCE => {
+                if !draft.is_empty()
+                    || self.alerts.report.is_none()
+                    || self.alerts.phase == "unverified"
+                {
+                    return out;
+                }
+                self.alerts.phase = "busy";
+                self.enqueue_quiet_cli(
+                    "alert stop",
+                    QuietCliKind::AlertStop { link },
+                    now_ms,
+                    &mut out,
+                );
+                out.push(SessionEffect::MetaChanged);
+            }
+            _ => {}
         }
         out
     }
 
-    fn companion_reminder(
+    pub(super) fn handle_alert_quiet_cli(
         &mut self,
-        link: u32,
-        op: u8,
-        draft: &[u8],
-        now_ms: i64,
-    ) -> Vec<SessionEffect> {
-        let mut out = vec![];
-        if !self.reminder_on_link(link)
-            || self.status != SessionStatus::Ready
-            || self.self_info.is_none()
-            || self.client.is_none()
-            || (op == alerts::SET
-                && (self.alerts.reminder_report.is_none() || self.alerts.reminder_phase == "unverified"))
-            || self.pending.values().any(|p| matches!(p, PendingOp::CompanionReminder { .. }))
-        {
-            return out;
-        }
-        if let Some(body) = alerts::reminder_request(op, draft) {
-            let expected = if op == alerts::SET {
-                <[u8; 2]>::try_from(draft).ok().map(u16::from_le_bytes)
-            } else {
-                None
-            };
-            self.queue_reminder_op(link, op, expected, &body, now_ms, &mut out);
-            self.alerts.reminder_phase = "busy";
-            out.push(SessionEffect::MetaChanged);
-        }
-        out
-    }
-
-    fn reminder_on_link(&self, link: u32) -> bool {
-        link != 0 && self.alerts.link == link && self.alerts.reminder_supported
-            && self.alerts.discovery == "supported"
-    }
-
-    fn queue_reminder_op(
-        &mut self,
-        link: u32,
-        op: u8,
-        expected: Option<u16>,
-        body: &[u8],
-        now_ms: i64,
-        out: &mut Vec<SessionEffect>,
-    ) {
-        if let Some(client) = self.client.as_mut() {
-            let (id, effects) = client.enqueue_mcrs(alerts::REMINDER_SUB, Some(body));
-            self.pending.insert(id, PendingOp::CompanionReminder { link, op, expected });
-            self.translate_client_effects(effects, now_ms, out);
-        }
-    }
-
-    pub(super) fn finish_reminder_op(
-        &mut self,
-        link: u32,
-        op: u8,
-        expected: Option<u16>,
-        frames: Vec<Frame>,
+        kind: QuietCliKind,
+        reply: Option<String>,
         now_ms: i64,
         out: &mut Vec<SessionEffect>,
     ) -> (bool, bool) {
-        if !self.reminder_on_link(link) {
-            return (false, false);
-        }
-        let report = frames.first().and_then(|frame| match frame {
-            Frame::Mcrs { payload, .. } => alerts::read_reminder_report(payload, op),
-            _ => None,
-        });
-        let Some(report) = report else {
-            return self.fail_reminder_op(link);
+        let reply_ok = |r: &Option<String>| {
+            r.as_deref().is_some_and(|s| {
+                let t = s.trim();
+                !t.is_empty()
+                    && !t.starts_with("Err")
+                    && !t.starts_with("err")
+                    && !t.starts_with("ERR")
+                    && !t.starts_with("Unknown")
+            })
         };
-        if op == alerts::SET {
-            self.queue_reminder_op(link, alerts::GET, expected, &[alerts::REMINDER_SCHEMA, alerts::GET], now_ms, out);
-            return (false, false);
-        }
-        self.alerts.reminder_phase = match expected {
-            Some(minutes) if minutes != report.minutes => "different",
-            Some(_) if report.durable => "saved",
-            Some(_) => "temporary",
-            None => "loaded",
-        };
-        self.alerts.reminder_report = Some(report);
-        (true, false)
-    }
-
-    pub(super) fn fail_reminder_op(&mut self, link: u32) -> (bool, bool) {
-        if !self.reminder_on_link(link) {
-            return (false, false);
-        }
-        // Keep the last read on this link for the form, but require a new GET before another write.
-        self.alerts.reminder_phase = "unverified";
-        (true, false)
-    }
-
-    fn queue_alert_op(
-        &mut self,
-        link: u32,
-        op: u8,
-        expected: Option<[u8; 7]>,
-        body: &[u8],
-        now: i64,
-        out: &mut Vec<SessionEffect>,
-    ) {
-        if let Some(client) = self.client.as_mut() {
-            let (id, ef) = client.enqueue_mcrs(alerts::SUB, Some(body));
-            self.pending
-                .insert(id, PendingOp::CompanionAlerts { link, op, expected });
-            self.translate_client_effects(ef, now, out);
-        }
-    }
-    pub(super) fn finish_alert_op(
-        &mut self,
-        link: u32,
-        op: u8,
-        expected: Option<[u8; 7]>,
-        frames: Vec<Frame>,
-        now: i64,
-        out: &mut Vec<SessionEffect>,
-    ) -> (bool, bool) {
-        if self.alerts.link != link || self.alerts.discovery != "supported" {
-            return (false, false);
-        }
-        let report = frames.first().and_then(|f| match f {
-            Frame::Mcrs { payload, .. } => alerts::read_report(payload, self.alerts.schema, op),
-            _ => None,
-        });
-        let Some(report) = report else {
-            return self.fail_alert_op(link);
-        };
-        if op == alerts::SET {
-            // Do not infer persistence from SET or from the locally cached draft.
-            self.queue_alert_op(
+        match kind {
+            QuietCliKind::AlertGet { link } => {
+                if self.alerts.link != link || self.alerts.discovery != "supported" {
+                    return (false, false);
+                }
+                if let Some(raw) = reply {
+                    if let Some((report, reminder)) = alerts::parse_cli_alert_status(&raw) {
+                        self.alerts.report = Some(report);
+                        self.alerts.phase = "";
+                        if self.alerts.reminder_supported {
+                            self.alerts.reminder_report = Some(reminder);
+                            self.alerts.reminder_phase = "";
+                        }
+                        return (true, false);
+                    }
+                }
+                self.alerts.phase = "unverified";
+                if self.alerts.reminder_supported {
+                    self.alerts.reminder_phase = "unverified";
+                }
+                (true, false)
+            }
+            QuietCliKind::AlertSet {
                 link,
-                alerts::GET,
-                expected,
-                &[self.alerts.schema, alerts::GET],
-                now,
-                out,
-            );
-            return (false, false);
+                expected_profile,
+                expected_reminder,
+            } => {
+                if self.alerts.link != link || self.alerts.discovery != "supported" {
+                    return (false, false);
+                }
+                if reply_ok(&reply) {
+                    // Optimistically reflect confirmed values, then read back live state via `get alert`.
+                    if let (Some(p), Some(r)) = (expected_profile, self.alerts.report.as_mut()) {
+                        r.profile = p;
+                    }
+                    if let (Some(m), Some(rem)) =
+                        (expected_reminder, self.alerts.reminder_report.as_mut())
+                    {
+                        rem.minutes = m;
+                    }
+                    self.enqueue_quiet_cli(
+                        "get alert",
+                        QuietCliKind::AlertGet { link },
+                        now_ms,
+                        out,
+                    );
+                    return (true, false);
+                }
+                if expected_profile.is_some() {
+                    self.alerts.phase = "unverified";
+                }
+                if expected_reminder.is_some() {
+                    self.alerts.reminder_phase = "unverified";
+                }
+                (true, false)
+            }
+            QuietCliKind::AlertPreview { link } | QuietCliKind::AlertStop { link } => {
+                if self.alerts.link != link || self.alerts.discovery != "supported" {
+                    return (false, false);
+                }
+                self.alerts.phase = if reply_ok(&reply) { "" } else { "unverified" };
+                (true, false)
+            }
+            _ => (false, false),
         }
-        self.alerts.phase = match op {
-            alerts::GET if expected.is_some_and(|p| p != report.profile) => "different",
-            alerts::GET if expected.is_some() && report.durable => "saved",
-            alerts::GET if expected.is_some() => "temporary",
-            alerts::TEST => "tested",
-            alerts::SILENCE => "silenced",
-            _ => "loaded",
-        };
-        // TEST and SILENCE acknowledge an action, not an authoritative settings read.
-        // Never replace controls, draft, or durability status with their response.
-        if op == alerts::GET {
-            self.alerts.report = Some(report);
-        }
-        (true, false)
-    }
-    pub(super) fn fail_alert_op(&mut self, link: u32) -> (bool, bool) {
-        if self.alerts.link != link || self.alerts.discovery != "supported" {
-            return (false, false);
-        }
-        // Keep the same-link last-known profile mounted. It must not be used to send
-        // another mutation or preview until a fresh GET verifies the current radio state.
-        self.alerts.phase = "unverified";
-        (true, false)
     }
 }

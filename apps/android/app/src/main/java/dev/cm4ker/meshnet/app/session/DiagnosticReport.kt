@@ -133,7 +133,9 @@ object DiagnosticReport {
                 val target = listOfNotNull(mcrsBoardName(mcrs.board), mcrsRoleName(mcrs.role)).joinToString("/")
                 val build = if (mcrs.counter > 0L) "#${mcrs.counter}" else "local"
                 val targetPart = if (target.isNotEmpty()) ", $target" else ""
-                lines.add("meshcore-rs: ${mcrs.productVersion} ($build), MCRS v${mcrs.version}$targetPart, caps 0x${mcrs.caps.toString(16)}")
+                val protoName = if (mcrs.version >= 4) "MCEP" else "MCRS"
+                val detail = if (mcrs.version >= 4) "${mcrs.features.size} features" else "caps 0x${mcrs.caps.toString(16)}"
+                lines.add("meshcore-rs: ${mcrs.productVersion} ($build), $protoName v${mcrs.version}$targetPart, $detail")
             }
             val repeat = when (device.repeatEnabled) {
                 null -> "unknown"

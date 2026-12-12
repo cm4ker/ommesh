@@ -927,6 +927,7 @@ mod tests {
             counter: 168,
             caps: CAP_SCREEN | CAP_TIME_SYNC | CAP_OTA,
             product_version: "0.9.0".into(),
+            features: vec![],
         };
         let ctx = CliContext {
             mcrs: Some(mcrs),

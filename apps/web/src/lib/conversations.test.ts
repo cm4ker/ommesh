@@ -93,6 +93,7 @@ function state(messages: MessageRecord[]): SessionState {
     sharedAt: null,
     peer: null,
     wifi: null,
+    companionAlerts: null,
     pushes: {},
   };
 }

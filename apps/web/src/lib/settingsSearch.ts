@@ -14,8 +14,10 @@ import { setStack, type RadioPage } from "./nav.js";
 /** What decides which settings there are to find. */
 export interface SettingContext {
   device: DeviceInfo | null;
-  /** The radio has Wi-Fi (MeshCore 1.18 built with it). */
+  /** The radio has Wi-Fi (MeshCore 1.18 built with it, or MCEP WIFI feature). */
   wifi: boolean;
+  /** The radio advertises companion sound & light alerts (MCEP ALERTS feature). */
+  alerts?: boolean;
   /** The radio runs console lines of its own (protocol 14, or Smart UI). */
   console: boolean;
   /** This phone can share its radio with a computer, and is on Bluetooth to it. */
@@ -43,6 +45,7 @@ export interface Setting {
 const PAGES: Partial<Record<RadioPage, { title: Key; parent?: RadioPage; when?: (ctx: SettingContext) => boolean }>> = {
   name: { title: "radio.titles.name" },
   frequency: { title: "radio.titles.frequency" },
+  companionAlerts: { title: "radio.titles.companionAlerts", when: (c) => Boolean(c.alerts) },
   readings: { title: "radio.titles.readings" },
   contacts: { title: "radio.titles.contacts" },
   removed: { title: "radio.titles.removed", parent: "contacts" },
@@ -94,6 +97,8 @@ export const SETTINGS: readonly Setting[] = [
   { page: "frequency", label: "radio.frequency.repeat", group: "radio.frequency.network", words: "radio.search.words.repeat", when: (c) => c.device?.repeatEnabled != null },
   { page: "frequency", label: "radio.frequency.hash", group: "radio.frequency.network", words: "radio.search.words.hash", when: (c) => c.device?.pathHashMode != null },
   { page: "frequency", label: "radio.region.title", group: "radio.frequency.network", words: "radio.search.words.region", when: (c) => regionSupport(c.device).radio },
+
+  { page: "companionAlerts", words: "radio.search.words.companionAlerts", when: (c) => Boolean(c.alerts) },
 
   { page: "readings", words: "radio.search.words.readings" },
 

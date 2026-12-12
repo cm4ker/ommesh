@@ -5,17 +5,24 @@ import { Push } from "./codes.js";
 import { decodeFrame } from "./frames.js";
 import {
   MAX_PEER_DATA_LEN,
+  MCEP_VERSION,
   MCRS_VERSION,
+  McepFeatureId,
   McrsBoard,
   McrsCap,
   McrsRole,
   McrsSub,
   encodeSendPeerDataBody,
+  formatCliAlertPreview,
+  formatCliSetAlert,
+  hasMcepFeature,
   hasMcrsCap,
   hasMcrsVersion,
   isMeshCoreRsVersion,
+  mcepFeatureVersion,
   mcrsBoardName,
   mcrsRoleName,
+  parseCliAlertStatus,
   readMcrsInfo,
   readPeerDataFrame,
   readPeerDataSent,
@@ -50,6 +57,13 @@ test("decodes MCRS info payloads and ignores trailing bytes from newer versions"
     counter: 168,
     caps,
     productVersion: "0.9.0",
+    features: [
+      { id: McepFeatureId.Screen, version: 1 },
+      { id: McepFeatureId.Led, version: 1 },
+      { id: McepFeatureId.Wifi, version: 1 },
+      { id: McepFeatureId.Ota, version: 1 },
+      { id: McepFeatureId.TimeSync, version: 1 },
+    ],
   });
   assert.equal(mcrsBoardName(info.board), "heltec-v4");
   assert.equal(mcrsRoleName(info.role), "companion");
@@ -59,6 +73,56 @@ test("decodes MCRS info payloads and ignores trailing bytes from newer versions"
   assert.equal(hasMcrsVersion(info, MCRS_VERSION + 1), false);
   assert.equal(hasMcrsCap(info, McrsCap.Screen | McrsCap.Ota), true);
   assert.equal(hasMcrsCap(info, McrsCap.Gps), false);
+  assert.equal(hasMcepFeature(info, McepFeatureId.Wifi, 1), true);
+  assert.equal(hasMcepFeature(info, McepFeatureId.Alerts, 1), false);
+});
+
+test("decodes MCEP v4 versioned feature list and alert CLI helpers", () => {
+  const ver = new TextEncoder().encode("ommesh-fw D321");
+  const feats: [number, number][] = [
+    [McepFeatureId.Wifi, 1],
+    [McepFeatureId.PeerData, 2],
+    [McepFeatureId.Alerts, 1],
+    [McepFeatureId.AlertPiezo, 1],
+    [McepFeatureId.AlertReminder, 1],
+  ];
+  const w = new ByteWriter()
+    .u8(McrsSub.Info)
+    .u8(MCEP_VERSION)
+    .u8(McrsBoard.HeltecT096)
+    .u8(McrsRole.Companion)
+    .u32(321)
+    .u8(ver.length)
+    .bytes(ver)
+    .u8(feats.length);
+  for (const [id, v] of feats) w.u8(id).u8(v);
+  const info = readMcrsInfo(w.toBytes());
+  assert.ok(info);
+  assert.equal(info.version, MCEP_VERSION);
+  assert.equal(info.board, McrsBoard.HeltecT096);
+  assert.equal(info.counter, 321);
+  assert.equal(mcepFeatureVersion(info, McepFeatureId.PeerData), 2);
+  assert.equal(hasMcepFeature(info, McepFeatureId.Alerts, 1), true);
+  assert.equal(hasMcepFeature(info, McepFeatureId.AlertExtLed, 1), false);
+  assert.equal(hasMcrsCap(info, McrsCap.Wifi | McrsCap.PeerData), true);
+
+  const parsed = parseCliAlertStatus("> led:stock tone:bridge pat:two quiet:23:00-07:00 rem:15m out:0x0F saved:1");
+  assert.deepEqual(parsed, {
+    outputs: 0x0f,
+    durable: true,
+    led: 1,
+    tone: 2,
+    pattern: 1,
+    start: 23 * 60,
+    end: 7 * 60,
+    reminderMinutes: 15,
+    reminderDurable: true,
+  });
+  assert.equal(
+    formatCliSetAlert(1, 2, 1, 23 * 60, 7 * 60, 0x0f, 15),
+    "set alert stock bridge two 23:00-07:00 15",
+  );
+  assert.equal(formatCliAlertPreview(1, 2, 0, 0x0f), "alert test stock bridge tiny");
 });
 
 test("rejects truncated, empty or wrong-subcommand MCRS info payloads", () => {

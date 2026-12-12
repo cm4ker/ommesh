@@ -86,6 +86,7 @@ function initial(messages: MessageRecord[] = [], unread: Record<string, number> 
     sharedAt: null,
     peer: null,
     wifi: null,
+    companionAlerts: null,
     pushes: {},
   };
 }

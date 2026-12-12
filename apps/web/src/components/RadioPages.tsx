@@ -56,6 +56,7 @@ import { KeyPage } from "./KeyPage.js";
 import { PinPage } from "./PinPage.js";
 import { useSettingFlash } from "./SettingsFind.js";
 import { WifiPage } from "./WifiPage.js";
+import { CompanionAlertsPage } from "./CompanionAlertsPage.js";
 import { regionLabel, RegionSheet } from "./RegionSheet.js";
 import { ScreenHead, type Chrome } from "./ScreenHead.js";
 import { UpdateButton } from "./Updates.js";
@@ -105,6 +106,7 @@ export const RADIO_INNER: ReadonlySet<RadioPage> = new Set(["soundDirect", "soun
 export const RADIO_TITLES: Record<RadioPage, Key> = {
   name: "radio.titles.name",
   frequency: "radio.titles.frequency",
+  companionAlerts: "radio.titles.companionAlerts",
   readings: "radio.titles.readings",
   privacy: "radio.titles.privacy",
   trusted: "radio.titles.trusted",
@@ -288,6 +290,8 @@ function PageBody({ page }: { page: RadioPage }) {
       return self ? <NamePage self={self} online={online} /> : <Offline />;
     case "frequency":
       return self ? <FrequencyPage self={self} online={online} /> : <Offline />;
+    case "companionAlerts":
+      return self ? <CompanionAlertsPage online={online} /> : <Offline />;
     case "readings":
       return self ? <OwnReadings /> : <Offline />;
     case "privacy":
@@ -780,9 +784,13 @@ function AdvancedPage({ self, online }: { self: Self; online: boolean }) {
             <InfoRow label={t("radio.advanced.firmware")}>{t("radio.advanced.firmwareValue", { version: device.firmwareVersion, date: device.buildDate, protocol: device.firmwareVerCode })}</InfoRow>
             {mcrs ? (
               <InfoRow label={t("radio.advanced.mcrs")}>
-                {mcrs.counter > 0
-                  ? t("radio.advanced.mcrsBuild", { product: mcrs.productVersion, counter: mcrs.counter, version: mcrs.version })
-                  : t("radio.advanced.mcrsLocal", { product: mcrs.productVersion, version: mcrs.version })}
+                {mcrs.version >= 4
+                  ? mcrs.counter > 0
+                    ? t("radio.advanced.mcepBuild", { product: mcrs.productVersion, counter: mcrs.counter, version: mcrs.version, features: mcrs.features?.length ?? 0 })
+                    : t("radio.advanced.mcepLocal", { product: mcrs.productVersion, version: mcrs.version, features: mcrs.features?.length ?? 0 })
+                  : mcrs.counter > 0
+                    ? t("radio.advanced.mcrsBuild", { product: mcrs.productVersion, counter: mcrs.counter, version: mcrs.version })
+                    : t("radio.advanced.mcrsLocal", { product: mcrs.productVersion, version: mcrs.version })}
               </InfoRow>
             ) : null}
             <InfoRow label={t("radio.advanced.board")}>{device.manufacturer}</InfoRow>

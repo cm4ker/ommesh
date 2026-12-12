@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { type SessionState } from "@meshnet/meshcore";
+import { hasMcepFeature, McepFeatureId, type SessionState } from "@meshnet/meshcore";
 import { canOpenAnother } from "../lib/instance.js";
 import { useOwnConsole } from "../lib/ownConsole.js";
 import { relayAvailable, relayWanted } from "../lib/relay.js";
@@ -16,7 +16,8 @@ export function useSettingContext(): SettingContext {
   const console = useOwnConsole();
   return {
     device: state.device,
-    wifi: state.wifi != null,
+    wifi: state.mcrs ? hasMcepFeature(state.mcrs, McepFeatureId.Wifi, 1) : state.wifi != null,
+    alerts: hasMcepFeature(state.mcrs, McepFeatureId.Alerts, 1),
     console,
     share: relayAvailable() && state.link?.kind === "ble",
     sharedSettings: (relayAvailable() && state.link?.kind === "ble" && relayWanted()) || state.peer === "computer",

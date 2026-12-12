@@ -620,15 +620,81 @@ data class ConsoleEntryRecord(
 )
 
 @Immutable
+data class McepFeature(
+    val id: Int,
+    val version: Int
+)
+
+object McepFeatures {
+    const val SCREEN = 0x01
+    const val LED = 0x02
+    const val GPS = 0x03
+    const val WIFI = 0x04
+    const val FEM_LNA = 0x05
+    const val ADC_MULT = 0x06
+    const val OTA = 0x07
+    const val ROLLBACK = 0x08
+    const val TIME_SYNC = 0x09
+    const val SENSORS = 0x0A
+    const val ROOM = 0x0B
+    const val BLE_OTA = 0x0C
+    const val WIFI_OTA = 0x0D
+    const val POWERSAVING = 0x0E
+    const val MQTT = 0x0F
+    const val PEER_DATA = 0x10
+    const val ACL_PAGES = 0x11
+    const val ALERTS = 0x12
+    const val ALERT_PIEZO = 0x13
+    const val ALERT_EXT_LED = 0x14
+    const val ALERT_FOCUS = 0x15
+    const val ALERT_REMINDER = 0x16
+}
+
+@Immutable
 data class McrsInfo(
     val version: Int = 0,
     val board: Int = 0,
     val role: Int = 0,
     val counter: Long = 0,
     val caps: Long = 0,
-    val productVersion: String = ""
+    val productVersion: String = "",
+    val features: List<McepFeature> = emptyList()
 ) {
-    val supportsPeerData: Boolean get() = (caps and (1L shl 16)) != 0L
+    fun featureVersion(id: Int): Int? {
+        features.firstOrNull { it.id == id }?.let { return it.version }
+        // Legacy fallback when constructed with v1..v3 caps only.
+        val legacyBit = when (id) {
+            McepFeatures.SCREEN -> 1L shl 0
+            McepFeatures.LED -> 1L shl 1
+            McepFeatures.GPS -> 1L shl 3
+            McepFeatures.WIFI -> 1L shl 4
+            McepFeatures.FEM_LNA -> 1L shl 5
+            McepFeatures.ADC_MULT -> 1L shl 6
+            McepFeatures.OTA -> 1L shl 7
+            McepFeatures.ROLLBACK -> 1L shl 8
+            McepFeatures.TIME_SYNC -> 1L shl 9
+            McepFeatures.SENSORS -> 1L shl 10
+            McepFeatures.ROOM -> 1L shl 11
+            McepFeatures.BLE_OTA -> 1L shl 12
+            McepFeatures.WIFI_OTA -> 1L shl 13
+            McepFeatures.POWERSAVING -> 1L shl 14
+            McepFeatures.MQTT -> 1L shl 15
+            McepFeatures.PEER_DATA -> 1L shl 16
+            McepFeatures.ACL_PAGES -> 1L shl 17
+            McepFeatures.ALERTS -> 1L shl 18
+            McepFeatures.ALERT_EXT_LED -> 1L shl 19
+            McepFeatures.ALERT_PIEZO -> 1L shl 20
+            McepFeatures.ALERT_FOCUS -> 1L shl 21
+            McepFeatures.ALERT_REMINDER -> 1L shl 24
+            else -> 0L
+        }
+        return if (legacyBit != 0L && (caps and legacyBit) != 0L) 1 else null
+    }
+
+    fun hasFeature(id: Int, minVersion: Int = 1): Boolean =
+        (featureVersion(id) ?: 0) >= minVersion
+
+    val supportsPeerData: Boolean get() = hasFeature(McepFeatures.PEER_DATA, 1)
 }
 
 data class PeerDataPacket(
@@ -1086,13 +1152,25 @@ data class SessionSnapshot(
                 )
             }
             val mcrs = root.optJSONObject("mcrs")?.let { o ->
+                val feats = buildList {
+                    val arr = o.optJSONArray("features")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val f = arr.optJSONObject(i) ?: continue
+                            val id = f.optInt("id", 0)
+                            val ver = f.optInt("version", 0)
+                            if (id > 0 && ver > 0) add(McepFeature(id, ver))
+                        }
+                    }
+                }
                 McrsInfo(
                     version = o.optInt("version"),
                     board = o.optInt("board"),
                     role = o.optInt("role"),
                     counter = o.optLong("counter"),
                     caps = o.optLong("caps"),
-                    productVersion = o.optString("productVersion")
+                    productVersion = o.optString("productVersion"),
+                    features = feats
                 )
             }
             val battery = root.optJSONObject("battery")?.let { o ->

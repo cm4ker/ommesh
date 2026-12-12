@@ -7,6 +7,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -216,6 +218,67 @@ class TcpTransportTest {
                 transport.close()
                 transport.awaitExecutorsTerminated(1_000L)
                 callbackExec.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun writeAndFlushFailuresCloseOnceEvenWithABlockedReader() {
+        for (failOnFlush in listOf(false, true)) {
+            val failure = IOException(if (failOnFlush) "flush failed" else "write failed")
+            val reading = CountDownLatch(1)
+            val released = CountDownLatch(1)
+            val socket = object : Socket() {
+                override fun connect(endpoint: SocketAddress?, timeout: Int) = Unit
+                override fun getInputStream() = object : InputStream() {
+                    override fun read(): Int {
+                        reading.countDown()
+                        released.await(5, TimeUnit.SECONDS)
+                        return -1
+                    }
+                }
+                override fun getOutputStream() = object : OutputStream() {
+                    override fun write(b: Int) {
+                        if (!failOnFlush) throw failure
+                    }
+                    override fun flush() {
+                        if (failOnFlush) throw failure
+                    }
+                }
+                override fun close() {
+                    released.countDown()
+                    super.close()
+                }
+            }
+            val closed = CopyOnWriteArrayList<String?>()
+            val transport = TcpTransport("127.0.0.1", 5000, 500, { socket }, { it() })
+            try {
+                transport.start({}, {}, { closed.add(it) })
+                assertTrue(reading.await(2, TimeUnit.SECONDS))
+
+                // A rejected local frame must leave the same socket usable.
+                val rejected = CountDownLatch(1)
+                transport.writeFrame(ByteArray(513)) { ok, _ -> if (!ok) rejected.countDown() }
+                assertTrue(rejected.await(2, TimeUnit.SECONDS))
+                assertFalse(transport.isClosed)
+                assertTrue(closed.isEmpty())
+
+                val results = CopyOnWriteArrayList<Pair<Boolean, String?>>()
+                val completed = CountDownLatch(1)
+                transport.writeFrame(byteArrayOf(0x0A)) { ok, reason ->
+                    results.add(ok to reason)
+                    completed.countDown()
+                }
+                assertTrue(completed.await(2, TimeUnit.SECONDS))
+                assertTrue(transport.awaitExecutorsTerminated(2_000))
+                assertTrue(socket.isClosed)
+                assertTrue(transport.isClosed)
+                assertTrue(transport.lastError?.cause === failure)
+                assertEquals(listOf(false to failure.message), results)
+                assertEquals(listOf(failure.message), closed)
+            } finally {
+                transport.close()
+                transport.awaitExecutorsTerminated(2_000)
             }
         }
     }

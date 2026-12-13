@@ -13112,7 +13112,10 @@ impl MeshSession {
                     out.extend(self.get_advert_path(&key, now_ms));
                 }
                 RoutingCmd::SendNeighboursReq { key, count, offset } => {
-                    out.extend(self.send_neighbours_req(&key, count, offset, now_ms));
+                    // A partial list may come from the strongest/weakest/oldest tab.
+                    // Continue in its wire order: offsets are meaningless across sorts.
+                    let order = self.node_neighbours_meta.get(&key).map_or(0, |m| m.order);
+                    out.extend(self.send_neighbours_req_ordered(&key, count, offset, order, now_ms));
                 }
                 RoutingCmd::SendDirectMessage { key, text } => {
                     let effs = self.send_direct(&key, &text, now_ms);

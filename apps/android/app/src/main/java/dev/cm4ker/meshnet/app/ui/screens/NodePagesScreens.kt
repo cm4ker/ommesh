@@ -1184,7 +1184,7 @@ private fun nodeSettingGroupsFor(type: Int, lang: String): List<NodeSettingGroup
             NodeSettingField("repeat", OmmeshI18n.t("mesh.settings.repeat", lang = lang), NodeFieldKind.TOGGLE, hint = OmmeshI18n.t("mesh.settings.repeatHint", lang = lang)),
             NodeSettingField("flood.max", OmmeshI18n.t("mesh.settings.floodMax", lang = lang), NodeFieldKind.NUMBER, min = 0, max = 64),
             NodeSettingField("advert.interval", OmmeshI18n.t("mesh.settings.advertInterval", lang = lang), NodeFieldKind.NUMBER, min = 60, max = 240, allowZero = true, hint = OmmeshI18n.t("mesh.settings.advertIntervalHint", lang = lang)),
-            NodeSettingField("flood.advert.interval", OmmeshI18n.t("mesh.settings.floodAdvertInterval", lang = lang), NodeFieldKind.NUMBER, min = 0, max = 168, hint = OmmeshI18n.t("mesh.settings.floodAdvertIntervalHint", lang = lang)),
+            NodeSettingField("flood.advert.interval", OmmeshI18n.t("mesh.settings.floodAdvertInterval", lang = lang), NodeFieldKind.NUMBER, min = 3, max = 168, allowZero = true, hint = OmmeshI18n.t("mesh.settings.floodAdvertIntervalHint", lang = lang)),
             NodeSettingField("txdelay", OmmeshI18n.t("mesh.settings.txdelay", lang = lang), NodeFieldKind.TEXT),
             NodeSettingField("direct.txdelay", OmmeshI18n.t("mesh.settings.directTxdelay", lang = lang), NodeFieldKind.TEXT),
             NodeSettingField("rxdelay", OmmeshI18n.t("mesh.settings.rxdelay", lang = lang), NodeFieldKind.TEXT),

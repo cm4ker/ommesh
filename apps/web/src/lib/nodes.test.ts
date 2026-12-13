@@ -47,6 +47,13 @@ test("writes use the console's own forms", () => {
   assert.equal(writeCommand("guest.password", ""), "set guest.password ");
 });
 
+test("flood adverts can be disabled or sent every 3 to 168 whole hours", () => {
+  const flood = settingGroups(AdvType.Repeater).flatMap((g) => g.fields).find((f) => f.name === "flood.advert.interval")!;
+  for (const hours of ["0", "3", "24", "168"]) assert.equal(validate(flood, hours), null, hours);
+  for (const hours of ["-1", "1", "2", "3.5", "169"]) assert.notEqual(validate(flood, hours), null, hours);
+  assert.equal(writeCommand(flood.name, "0"), "set flood.advert.interval 0");
+});
+
 test("values the node would refuse are caught before they go out", () => {
   const fields = settingGroups(AdvType.Repeater).flatMap((g) => g.fields);
   const interval = fields.find((f) => f.name === "advert.interval")!;

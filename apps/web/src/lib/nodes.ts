@@ -159,7 +159,7 @@ const GROUPS: Record<GroupId, SettingGroup> = {
     makeField("mesh.settings.repeat", { name: "repeat", kind: "toggle" }, "mesh.settings.repeatHint"),
     makeField("mesh.settings.floodMax", { name: "flood.max", kind: "number", min: 0, max: 64 }),
     makeField("mesh.settings.advertInterval", { name: "advert.interval", kind: "number", min: 60, max: 240, allowZero: true }, "mesh.settings.advertIntervalHint"),
-    makeField("mesh.settings.floodAdvertInterval", { name: "flood.advert.interval", kind: "number", min: 0, max: 168 }, "mesh.settings.floodAdvertIntervalHint"),
+    makeField("mesh.settings.floodAdvertInterval", { name: "flood.advert.interval", kind: "number", min: 3, max: 168, allowZero: true }, "mesh.settings.floodAdvertIntervalHint"),
     makeField("mesh.settings.txdelay", { name: "txdelay", kind: "text" }),
     makeField("mesh.settings.directTxdelay", { name: "direct.txdelay", kind: "text" }),
     makeField("mesh.settings.rxdelay", { name: "rxdelay", kind: "text" }),

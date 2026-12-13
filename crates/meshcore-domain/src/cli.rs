@@ -424,6 +424,7 @@ const MCRS_NODE_EXTRA_SETTINGS: &[SettingDef] = &[
     s("flood.ttl", CliGroup::Repeat, Some("cli.about.flood.ttl"), Some("cli.about.flood.ttl.set"), Some("node.cli.floodTtl"), Some(OFF_ONLY), Some(1), None),
     s("room", CliGroup::Node, Some("cli.about.room"), Some("cli.about.room.set"), None, Some(ONOFF), Some(1), None),
     s("buzzer", CliGroup::Power, Some("cli.about.buzzer"), Some("cli.about.buzzer.set"), None, Some(ONOFF), Some(1), Some(CAP_BUZZER)),
+    s("mqtt.status", CliGroup::Net, Some("cli.about.mqtt.status"), None, None, None, Some(1), Some(CAP_MQTT)),
     s("mqtt.ommesh", CliGroup::Net, Some("cli.about.mqtt.ommesh"), Some("cli.about.mqtt.ommesh.set"), None, Some(ONOFF), Some(1), Some(CAP_MQTT)),
 ];
 
@@ -534,6 +535,17 @@ pub fn commands_for(target: CliTarget, ctx: Option<&CliContext>) -> Vec<CliComma
         return base;
     };
     let mcrs = ctx.mcrs.as_ref();
+    // Legacy MeshCoreTel Wi-Fi power command, not part of the RS/Ommesh CLI.
+    // Wi-Fi capability alone does not mean this dialect supports it.
+    if ctx.is_rs
+        || mcrs.is_some_and(|info| {
+            meshcore_protocol::mcrs::is_meshcore_rs_version(Some(&info.product_version))
+        })
+    {
+        base.retain(|c| {
+            !matches!(c.text.trim_end(), "get wifi.powersaving" | "set wifi.powersaving")
+        });
+    }
     if mcrs.is_none() && !ctx.is_rs {
         return base;
     }
@@ -937,6 +949,27 @@ mod tests {
         let labels: Vec<&str> = radio.chips.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, vec!["auto", "manual", "off"]);
         assert_eq!(suggest("set led", CliTarget::Radio, 12, Some(&ctx)).chips.len(), 0);
+    }
+
+    #[test]
+    fn legacy_wifi_power_suggestion_is_not_shown_for_rs_or_ommesh() {
+        let target = CliTarget::Node;
+        let command = "set wifi.powersaving";
+        assert!(commands_for(target, None).iter().any(|c| c.text.trim_end() == command));
+        let rs = CliContext { is_rs: true, mcrs: None };
+        assert!(!commands_for(target, Some(&rs)).iter().any(|c| c.text.trim_end() == command));
+
+        let ommesh = CliContext {
+            is_rs: false,
+            mcrs: Some(McrsInfo {
+                version: 4, board: 1, role: 2, counter: 329,
+                caps: CAP_WIFI | CAP_MQTT,
+                product_version: "ommesh-fw D329".into(), features: vec![],
+            }),
+        };
+        let commands = commands_for(target, Some(&ommesh));
+        assert!(!commands.iter().any(|c| c.text.contains("wifi.powersaving")));
+        assert!(commands.iter().any(|c| c.text == "get mqtt.status"));
     }
 
     #[test]

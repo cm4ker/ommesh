@@ -206,7 +206,7 @@
   "settings.advertInterval": "Анонс соседям, мин",
   "settings.advertIntervalHint": "0 — выключено, иначе от 60 до 240.",
   "settings.floodAdvertInterval": "Анонс на всю сеть, ч",
-  "settings.floodAdvertIntervalHint": "0 — выключено.",
+  "settings.floodAdvertIntervalHint": "3–168 ч; 0 — выключено.",
   "settings.txdelay": "Коэффициент задержки передачи",
   "settings.directTxdelay": "Коэффициент задержки прямой передачи",
   "settings.rxdelay": "Базовая задержка приёма",

@@ -206,7 +206,7 @@
   "settings.advertInterval": "Zero-hop advert, min",
   "settings.advertIntervalHint": "0 is off, else 60 to 240.",
   "settings.floodAdvertInterval": "Flood advert, hours",
-  "settings.floodAdvertIntervalHint": "0 is off.",
+  "settings.floodAdvertIntervalHint": "3–168 hours; 0 is off.",
   "settings.txdelay": "TX delay factor",
   "settings.directTxdelay": "Direct TX delay factor",
   "settings.rxdelay": "RX delay base",

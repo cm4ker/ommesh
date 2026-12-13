@@ -15,7 +15,8 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n/index.js";
 import { distanceKm, hasPosition } from "./geo.js";
 import { getPhoneState, holdPhone, phoneLocates, subscribePhone, type Fix } from "./phonePosition.js";
-import { session } from "./session.js";
+import { getActiveSession, session } from "./session.js";
+import { canFollowRadio, freshPhoneFix, reportedRadioGps, validPhoneFix } from "./followPhoneGuards.js";
 import { readSetting, writeSetting } from "./storage.js";
 import { toast } from "./toast.js";
 
@@ -32,7 +33,8 @@ export type FollowStep = "write" | "near" | "wait" | "rough";
 
 /** What one fix of the phone does to the radio's position. */
 export function followStep(fix: Fix, radio: { lat: number; lon: number } | null, lastWrite: number | null, now: number): FollowStep {
-  if (fix.accuracy > FOLLOW_ACCURACY_M) return "rough";
+  if (!freshPhoneFix(fix, now)) return "wait";
+  if (!validPhoneFix(fix) || fix.accuracy > FOLLOW_ACCURACY_M) return "rough";
   if (radio && hasPosition(radio.lat, radio.lon) && distanceKm(fix.lat, fix.lon, radio.lat, radio.lon) * 1000 <= FOLLOW_MOVE_M) return "near";
   if (lastWrite !== null && now - lastWrite < FOLLOW_EVERY_MS) return "wait";
   return "write";
@@ -61,7 +63,7 @@ export interface FollowStatus {
 }
 
 let following = restore(readSetting<unknown>(KEY, null));
-const gps: Record<string, boolean> = {};
+const gps: Record<string, boolean | null> = {};
 const wrote: Record<string, { at: number; accuracy: number }> = {};
 const failed: Record<string, number> = {};
 let rough: Record<string, number> = {};
@@ -122,22 +124,31 @@ export function useFollowStatus(radioKey: string | undefined): FollowStatus {
 let release: (() => void) | null = null;
 /** The radio whose GPS setting was asked on this connection. */
 let askedGps: string | null = null;
+let askedSession: ReturnType<typeof getActiveSession> | null = null;
+let gpsGeneration = 0;
 let writing = false;
 
 /** The radio that follows the phone now: connected, following on, no GPS of its own. */
 function follower(): string | null {
   const state = session.getState();
   const key = state.status === "ready" ? state.self?.key : undefined;
-  if (!key || !followsPhone(key) || gps[key] === true) return null;
+  if (!key || !followsPhone(key) || !canFollowRadio(gps[key], document.visibilityState !== "hidden")) return null;
   return key;
 }
 
 function check(): void {
-  const state = session.getState();
+  const target = getActiveSession();
+  const state = target.getState();
   const connected = state.status === "ready" ? state.self?.key ?? null : null;
-  if (connected !== askedGps) {
+  if (connected !== askedGps || target !== askedSession) {
     askedGps = connected;
-    if (connected) readGps(connected);
+    askedSession = target;
+    const generation = ++gpsGeneration;
+    if (connected) {
+      delete gps[connected];
+      changed();
+      readGps(connected, target, generation);
+    }
   }
   const key = follower();
   if (key && !release) release = holdPhone();
@@ -148,19 +159,22 @@ function check(): void {
   if (key) void move(key);
 }
 
-function readGps(key: string): void {
-  session.customVars().then(
+function readGps(key: string, target: ReturnType<typeof getActiveSession>, generation: number): void {
+  target.customVars().then(
     (vars) => {
-      gps[key] = vars["gps"] === "1";
+      if (generation !== gpsGeneration || target !== getActiveSession()) return;
+      gps[key] = reportedRadioGps(vars);
       changed();
       check();
     },
-    // An older radio that does not know the question has no GPS setting to ask.
+    // A failed request leaves GPS unknown; do not overwrite radio coordinates.
     () => undefined,
   );
 }
 
 async function move(key: string): Promise<void> {
+  if (follower() !== key) return;
+  const target = getActiveSession();
   const { fix, problem } = getPhoneState();
   if (problem === "denied") {
     // Leave taken away in the phone's settings: following stops, and says why.
@@ -168,12 +182,12 @@ async function move(key: string): Promise<void> {
     toast(t("radio.position.followDenied"), "error");
     return;
   }
-  const self = session.getState().self;
-  if (!fix || !self || writing) return;
+  const self = target.getState().self;
+  if (problem || !fix || self?.key !== key || writing) return;
   const now = Date.now();
   const step = followStep(fix, self, wrote[key]?.at ?? null, now);
   const wasRough = rough[key] ?? null;
-  const isRough = step === "rough" ? Math.round(fix.accuracy) : null;
+  const isRough = step === "rough" && Number.isFinite(fix.accuracy) && fix.accuracy >= 0 ? Math.round(fix.accuracy) : null;
   if (wasRough !== isRough) {
     rough = { ...rough };
     if (isRough === null) delete rough[key];
@@ -183,7 +197,7 @@ async function move(key: string): Promise<void> {
   if (step !== "write" || now - (failed[key] ?? 0) < RETRY_MS) return;
   writing = true;
   try {
-    await session.setLocation(Number(fix.lat.toFixed(6)), Number(fix.lon.toFixed(6)));
+    await target.setLocation(Number(fix.lat.toFixed(6)), Number(fix.lon.toFixed(6)));
     wrote[key] = { at: now, accuracy: Math.round(fix.accuracy) };
     delete failed[key];
     changed();
@@ -200,10 +214,15 @@ export function startFollowPhone(): () => void {
   if (!phoneLocates()) return () => undefined;
   const offSession = session.subscribe(check);
   const offPhone = subscribePhone(check);
+  document.addEventListener("visibilitychange", check);
   check();
   return () => {
     offSession();
     offPhone();
+    document.removeEventListener("visibilitychange", check);
+    ++gpsGeneration;
+    askedGps = null;
+    askedSession = null;
     release?.();
     release = null;
   };

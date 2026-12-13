@@ -32,7 +32,7 @@ import { recentStops, relayAvailable, relayWanted, setRelayWanted, setSharing, u
 import { setSharedSettings, useSharedSettings } from "../lib/sharedSettings.js";
 import { limitLabel, limitValue, parseLimit, ROUTE_LIMITS } from "../lib/routes.js";
 import { SEND_TRIES_MAX, setSendTries, triesSpanMs, useSendTries } from "../lib/sendTries.js";
-import { session, storage, useSession } from "../lib/session.js";
+import { getActiveSession, session, storage, useSession } from "../lib/session.js";
 import { act, toast } from "../lib/toast.js";
 import { getActiveTheme, getPreference, listThemes, setPreference, subscribeTheme } from "../theme/store.js";
 import { getSystemTextScale, getTextScale, getTextSizePreference, hasSystemTextSize, setTextSizePreference, subscribeTextSize, TEXT_STEPS } from "../theme/textSize.js";
@@ -397,10 +397,13 @@ function PrivacyPage({ self, online }: { self: Self; online: boolean }) {
   const narrower = telemetryOptions().filter((o) => Number(o.value) <= base);
   const trusted = Object.values(contacts).filter((c) => !c.unsaved && isTrusted(c)).length;
   const locate = async () => {
+    const target = getActiveSession();
     setLocating(true);
     try {
       const fix = await locateOnce();
-      await act(() => session.setLocation(Number(fix.lat.toFixed(6)), Number(fix.lon.toFixed(6))), t("radio.position.taken"));
+      const current = target.getState();
+      if (target !== getActiveSession() || current.status !== "ready" || current.self?.key !== self.key) return;
+      await act(() => target.setLocation(Number(fix.lat.toFixed(6)), Number(fix.lon.toFixed(6))), t("radio.position.taken"));
     } catch (error) {
       toast(locateText(error), "error");
     } finally {

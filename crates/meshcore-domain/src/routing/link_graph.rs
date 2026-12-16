@@ -1,12 +1,10 @@
-//! Passive radio link graph, fast Dijkstra detour planner, and repeater ranking.
+//! Passive radio link graph, hop-bounded detour planner, and repeater ranking.
 //!
 //! 1-to-1 logic with `apps/web/src/lib/linkGraph.ts`, `links.ts`, and `relayPick.ts`,
-//! implemented on compact integer-indexed adjacency lists with a `BinaryHeap` Dijkstra
-//! for sub-millisecond routing and minimal heap footprint.
+//! implemented on compact integer-indexed adjacency lists.
 
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::codec::{contact_route, has_valid_position, NeighbourInfo, RoutingContact};
 
@@ -586,36 +584,6 @@ pub struct RelayChoices {
     pub rest: Vec<RelayChoice>,
 }
 
-#[derive(Copy, Clone, Debug)]
-struct HeapItem {
-    cost: f64,
-    node: usize,
-}
-
-impl PartialEq for HeapItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.node == other.node && self.cost.to_bits() == other.cost.to_bits()
-    }
-}
-
-impl Eq for HeapItem {}
-
-impl Ord for HeapItem {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap by cost
-        other
-            .cost
-            .total_cmp(&self.cost)
-            .then_with(|| other.node.cmp(&self.node))
-    }
-}
-
-impl PartialOrd for HeapItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 fn index_edge_set(g: &LinkGraph, set: Option<&HashSet<String>>) -> HashSet<(usize, usize)> {
     let mut out = HashSet::new();
     let Some(s) = set else {
@@ -656,83 +624,68 @@ pub fn find_way(g: &LinkGraph, from: &str, to: &str, opts: &WayOptions<'_>) -> O
     let prefer = index_edge_set(g, opts.prefer);
     let doubt = index_edge_map(g, opts.doubt);
 
+    if start == goal {
+        return Some(vec![g.nodes[start].clone()]);
+    }
+
+    // A cheaper arrival can use more hops. Keep the best arrival for each
+    // exact hop count, not just the cheapest arrival at the node overall.
     let mut dist = vec![f64::INFINITY; n];
-    let mut hops = vec![0usize; n];
-    let mut prev: Vec<Option<usize>> = vec![None; n];
-    let mut done = vec![false; n];
-    let mut heap = BinaryHeap::with_capacity(n.min(64));
-
     dist[start] = 0.0;
-    heap.push(HeapItem {
-        cost: 0.0,
-        node: start,
-    });
+    let mut parents = Vec::new();
+    let mut best_goal = f64::INFINITY;
+    let mut best_hops = None;
 
-    while let Some(HeapItem { cost: best, node: at }) = heap.pop() {
-        if done[at] {
-            continue;
+    for h in 1..=opts.max_hops.min(n.saturating_sub(1)) {
+        let mut next_dist = vec![f64::INFINITY; n];
+        let mut parent = vec![None; n];
+        for (at, &cost) in dist.iter().enumerate() {
+            if !cost.is_finite() || at == goal || (at != start && !g.is_relay[at]) {
+                continue;
+            }
+            for &(next, p) in &g.adj[at] {
+                if next == start || (Some(next) == self_idx && goal != next) {
+                    continue;
+                }
+                if avoid.contains(&(at, next)) {
+                    continue;
+                }
+                let d_mul = doubt.get(&(at, next)).copied().unwrap_or(1.0);
+                let mut step = -(p * d_mul).max(1e-6).ln() + HOP_COST;
+                if g.is_unresolved_node[next] {
+                    step += UNSURE_COST;
+                }
+                if prefer.contains(&(at, next)) {
+                    step *= 0.8;
+                }
+                let candidate = cost + step;
+                if candidate < next_dist[next] {
+                    next_dist[next] = candidate;
+                    parent[next] = Some(at);
+                }
+            }
         }
-        if at == goal {
+        if parent.iter().all(Option::is_none) {
             break;
         }
-        done[at] = true;
-        if at != start && !g.is_relay[at] {
-            continue;
+        if next_dist[goal] < best_goal {
+            best_goal = next_dist[goal];
+            best_hops = Some(h);
         }
-        let h = hops[at];
-        if h >= opts.max_hops {
-            continue;
-        }
-        for &(next, p) in &g.adj[at] {
-            if done[next] {
-                continue;
-            }
-            if Some(next) == self_idx && goal != next {
-                continue;
-            }
-            if !avoid.is_empty() && avoid.contains(&(at, next)) {
-                continue;
-            }
-            let d_mul = doubt.get(&(at, next)).copied().unwrap_or(1.0);
-            let eff_p = (p * d_mul).max(1e-6);
-            let mut step = -eff_p.ln() + HOP_COST;
-            if g.is_unresolved_node[next] {
-                step += UNSURE_COST;
-            }
-            if !prefer.is_empty() && prefer.contains(&(at, next)) {
-                step *= 0.8;
-            }
-            let cand = best + step;
-            if cand < dist[next] {
-                dist[next] = cand;
-                hops[next] = h + 1;
-                prev[next] = Some(at);
-                heap.push(HeapItem {
-                    cost: cand,
-                    node: next,
-                });
-            }
-        }
+        parents.push(parent);
+        dist = next_dist;
     }
 
-    if !dist[goal].is_finite() {
-        return None;
-    }
-    let mut way = Vec::new();
-    let mut cur = Some(goal);
-    while let Some(c) = cur {
-        way.push(g.nodes[c].clone());
-        if c == start {
-            break;
-        }
-        cur = prev[c];
+    let mut at = goal;
+    let hops = best_hops?;
+    let mut way = Vec::with_capacity(hops + 1);
+    way.push(g.nodes[at].clone());
+    for parent in parents[..hops].iter().rev() {
+        at = parent[at]?;
+        way.push(g.nodes[at].clone());
     }
     way.reverse();
-    if way.first().map(|s| s.as_str()) == Some(from) {
-        Some(way)
-    } else {
-        None
-    }
+    Some(way)
 }
 
 pub fn way_links(way: &[String]) -> Vec<String> {

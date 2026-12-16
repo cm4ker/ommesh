@@ -153,3 +153,14 @@ test("the book survives being written out and read back", () => {
   assert.deepEqual([...again.entries()], [...book.entries()]);
   assert.equal(bookFromJson("junk").size, 0);
 });
+
+test("route search keeps a weaker shorter arrival under the hop limit", () => {
+  const edges = new Map<string, Map<string, number>>();
+  for (let i = 0; i < 17; i++) edges.set(`n${i}`, new Map([[`n${i + 1}`, 0.99]]));
+  edges.get("n0")!.set("n16", 0.10);
+  const graph = { edges, relays: new Set(edges.keys()) };
+  assert.deepEqual(findWay(graph, "n0", "n17"), ["n0", "n16", "n17"]);
+  assert.equal(findWay(graph, "n0", "n17", { maxHops: 17 })?.length, 18);
+  assert.equal(findWay(graph, "n0", "n17", { maxHops: 1 }), null);
+  assert.equal(findWay(graph, "n0", "n17", { avoid: new Set([linkId("n0", "n16")]) }), null);
+});

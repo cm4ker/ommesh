@@ -248,44 +248,53 @@ export interface WayOptions {
  * Null when there is none within `maxHops`.
  */
 export function findWay(g: Graph, from: string, to: string, opts: WayOptions = {}): string[] | null {
-  const maxHops = opts.maxHops ?? 16;
-  const dist = new Map<string, number>([[from, 0]]);
-  const hops = new Map<string, number>([[from, 0]]);
-  const prev = new Map<string, string>();
-  const done = new Set<string>();
-  for (;;) {
-    let at: string | null = null;
-    let best = Infinity;
-    for (const [node, d] of dist) {
-      if (!done.has(node) && d < best) {
-        best = d;
-        at = node;
+  if (from === to) return [from];
+
+  // A cheaper arrival can use more hops. Keep the best arrival for each
+  // exact hop count rather than discarding paths with more budget left.
+  const maxHops = Math.min(opts.maxHops ?? 16, g.relays.size + 1);
+  let dist = new Map<string, number>([[from, 0]]);
+  const parents: Map<string, string>[] = [];
+  let bestGoal = Infinity;
+  let bestHops = 0;
+
+  for (let h = 1; h <= maxHops; h++) {
+    const nextDist = new Map<string, number>();
+    const parent = new Map<string, string>();
+    for (const [at, cost] of dist) {
+      if (at === to || (at !== from && !g.relays.has(at))) continue;
+      for (const [next, p] of g.edges.get(at) ?? []) {
+        if (next === from || (next === SELF && to !== SELF)) continue;
+        const id = linkId(at, next);
+        if (opts.avoid?.has(id)) continue;
+        let step = -Math.log(p * (opts.doubt?.get(id) ?? 1)) + HOP_COST + (isUnresolved(next) ? UNSURE_COST : 0);
+        if (opts.prefer?.has(id)) step *= 0.8;
+        const candidate = cost + step;
+        if (candidate < (nextDist.get(next) ?? Infinity)) {
+          nextDist.set(next, candidate);
+          parent.set(next, at);
+        }
       }
     }
-    if (at === null) return null;
-    if (at === to) break;
-    done.add(at);
-    // Only a relay passes it on; the ends need not be one.
-    if (at !== from && !g.relays.has(at)) continue;
-    const h = hops.get(at)!;
-    if (h >= maxHops) continue;
-    for (const [next, p] of g.edges.get(at) ?? []) {
-      if (done.has(next) || (next === SELF && to !== SELF)) continue;
-      const id = linkId(at, next);
-      if (opts.avoid?.has(id)) continue;
-      let cost = -Math.log(p * (opts.doubt?.get(id) ?? 1)) + HOP_COST + (isUnresolved(next) ? UNSURE_COST : 0);
-      if (opts.prefer?.has(id)) cost *= 0.8;
-      const d = best + cost;
-      if (d < (dist.get(next) ?? Infinity)) {
-        dist.set(next, d);
-        hops.set(next, h + 1);
-        prev.set(next, at);
-      }
+    if (parent.size === 0) break;
+    const goalCost = nextDist.get(to) ?? Infinity;
+    if (goalCost < bestGoal) {
+      bestGoal = goalCost;
+      bestHops = h;
     }
+    parents.push(parent);
+    dist = nextDist;
   }
-  const way = [to];
-  while (way[0] !== from) way.unshift(prev.get(way[0]!)!);
-  return way;
+  if (bestHops === 0) return null;
+  let at = to;
+  const way = [at];
+  for (let h = bestHops; h > 0; h--) {
+    const prev = parents[h - 1]?.get(at);
+    if (prev === undefined) return null;
+    at = prev;
+    way.push(at);
+  }
+  return way.reverse();
 }
 
 /** The chance of getting along every leg of a way. */

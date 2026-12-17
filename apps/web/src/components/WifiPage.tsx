@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { WIFI_PASSWORD_MAX, WIFI_SSID_MAX, type RadioWifi } from "@meshnet/meshcore";
-import { session, useSession } from "../lib/session.js";
+import { getActiveSession, session, useSession } from "../lib/session.js";
 import { act, toast } from "../lib/toast.js";
 import { Button } from "../ui/Button.js";
-import { Dialog } from "../ui/Dialog.js";
+import { Confirm, Dialog } from "../ui/Dialog.js";
 import { Input, PasswordInput } from "../ui/Field.js";
-import { Group, InfoRow, LinkRow, SwitchRow } from "../ui/List.js";
-import { AlertIcon, CopyIcon, RefreshIcon } from "./Icons.js";
+import { ActionRow, Group, InfoRow, LinkRow, SwitchRow } from "../ui/List.js";
+import { AlertIcon, CopyIcon } from "./Icons.js";
 import { t } from "../i18n/index.js";
 import { errorText } from "../i18n/errors.js";
 
@@ -14,12 +14,20 @@ import { errorText } from "../i18n/errors.js";
  * The radio's Wi-Fi (MeshCore 1.18), through its own console: on or off,
  * the network and its password, and where it is now. The radio takes what
  * is written at its next start, so a change waits for a reboot, which the
- * page offers on top until then.
+ * page offers only while a change is pending.
  */
 export function WifiPage({ online }: { online: boolean }) {
-  const wifi = useSession().wifi;
+  const { self, wifi } = useSession();
+  const active = getActiveSession();
   const [editing, setEditing] = useState(false);
-  const [rebooting, setRebooting] = useState(false);
+  const [rebootTarget, setRebootTarget] = useState<{ radio: typeof active; key: string } | null>(null);
+  const pending = wifi?.pending === true;
+  const canReboot = pending && online && !!self?.key;
+  const showRebootConfirm = canReboot && rebootTarget?.radio === active && rebootTarget?.key === self?.key;
+
+  useEffect(() => {
+    setRebootTarget(null);
+  }, [active, online, pending, self?.key]);
 
   // Where the radio is now is read again each time the page opens.
   useEffect(() => {
@@ -29,27 +37,25 @@ export function WifiPage({ online }: { online: boolean }) {
   if (!wifi) return <p className="group-note">{t("radio.wifi.none")}</p>;
   return (
     <>
-      {wifi.pending ? (
+      {pending ? (
         <Group>
           <div className="line wifi-pending">
             <AlertIcon size={16} className="wifi-pending-mark" />
             <span className="line-text">{t("radio.wifi.pending")}</span>
-            <Button
-              size="sm"
-              disabled={!online || rebooting}
-              onClick={() => {
-                setRebooting(true);
-                void act(() => session.reboot(), t("radio.wifi.rebooting")).finally(() => setRebooting(false));
-              }}
-            >
-              <RefreshIcon size={15} />
-              {t("radio.wifi.reboot")}
-            </Button>
           </div>
         </Group>
       ) : null}
       <Group>
         <SwitchRow label={t("radio.wifi.switch")} checked={wifi.enabled} disabled={!online} onChange={(on) => void act(() => session.setWifiEnabled(on))} />
+        {pending ? (
+          <ActionRow
+            label={t("radio.wifi.reboot")}
+            disabled={!canReboot}
+            onClick={() => {
+              if (canReboot && self && getActiveSession() === active) setRebootTarget({ radio: active, key: self.key });
+            }}
+          />
+        ) : null}
       </Group>
       <Group title={t("radio.wifi.network")}>
         <LinkRow label={t("radio.wifi.network")} value={wifi.ssid ?? t("radio.wifi.notSet")} disabled={!online} onClick={() => setEditing(true)} />
@@ -57,6 +63,21 @@ export function WifiPage({ online }: { online: boolean }) {
       </Group>
       {wifi.enabled ? <NowGroup wifi={wifi} /> : null}
       <NetworkDialog open={editing} wifi={wifi} onClose={() => setEditing(false)} />
+      <Confirm
+        open={showRebootConfirm}
+        title={t("radio.power.rebootTitle")}
+        body={<p>{t("radio.power.rebootBody")}</p>}
+        confirmLabel={t("radio.power.rebootConfirm")}
+        onCancel={() => setRebootTarget(null)}
+        onConfirm={async () => {
+          const target = rebootTarget;
+          setRebootTarget(null);
+          if (!target || target.radio !== getActiveSession()) return;
+          const state = target.radio.getState();
+          if (state.status !== "ready" || state.self?.key !== target.key || !state.wifi?.pending) return;
+          await act(() => target.radio.reboot(), t("radio.wifi.rebooting"));
+        }}
+      />
     </>
   );
 }

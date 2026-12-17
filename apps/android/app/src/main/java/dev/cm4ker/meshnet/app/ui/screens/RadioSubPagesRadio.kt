@@ -3564,6 +3564,10 @@ internal fun WifiSubPage(
     val online = snapshot.status == SessionStatus.READY
     val fw = snapshot.deviceInfo?.firmwareVerCode ?: 0
     val wifi = snapshot.wifiState
+    val radioKey = snapshot.selfInfo?.publicKey
+    val pending = wifi?.pending == true
+    val canReboot = pending && online && controller != null && radioKey != null
+    var confirmReboot by remember(controller, radioKey, online, pending) { mutableStateOf(false) }
 
     LaunchedEffect(online, controller) {
         if (online && fw >= 14) {
@@ -3606,8 +3610,8 @@ internal fun WifiSubPage(
         controller?.readWifiPassword()
     }
 
-    // Pending reboot banner inside OmmeshGroup with borderless c.warningSubtle + AlertIcon + DEFAULT SM Refresh button
-    if (wifi?.pending == true) {
+    // Show the notice and reboot action only while Wi-Fi changes are pending.
+    if (pending) {
         OmmeshGroup {
             Row(
                 modifier = Modifier
@@ -3625,18 +3629,6 @@ internal fun WifiSubPage(
                     lineHeight = 18.sp,
                     modifier = Modifier.weight(1f)
                 )
-                OmmeshButton(
-                    onClick = {
-                        onRebootRadio()
-                        onShowToast(OmmeshI18n.t("radio.wifi.rebooting"))
-                    },
-                    variant = OmmeshButtonVariant.DEFAULT,
-                    size = OmmeshButtonSize.SM,
-                    enabled = online
-                ) {
-                    OmmeshIcon(OmmeshIcons.Refresh, tint = c.text, size = 15.dp)
-                    Text(text = i18n("radio.wifi.reboot"), maxLines = 1)
-                }
             }
         }
     }
@@ -3648,6 +3640,34 @@ internal fun WifiSubPage(
             checked = wifi?.enabled == true,
             disabled = !online || controller == null,
             onCheckedChange = { on -> controller?.setWifiEnabled(on) }
+        )
+        if (pending) {
+            OmmeshRowDivider()
+            OmmeshActionRow(
+                label = i18n("radio.wifi.reboot"),
+                disabled = !canReboot,
+                onClick = { confirmReboot = true }
+            )
+        }
+    }
+
+    if (confirmReboot && canReboot) {
+        OmmeshConfirmDialog(
+            title = i18n("radio.power.rebootTitle"),
+            body = i18n("radio.power.rebootBody"),
+            confirmLabel = i18n("radio.power.rebootConfirm"),
+            confirmVariant = OmmeshButtonVariant.PRIMARY,
+            onDismiss = { confirmReboot = false },
+            onConfirm = {
+                confirmReboot = false
+                val current = controller?.snapshot?.value
+                if (current != null && current.status == SessionStatus.READY &&
+                    current.selfInfo?.publicKey == radioKey && current.wifiState?.pending == true
+                ) {
+                    onRebootRadio()
+                    onShowToast(OmmeshI18n.t("radio.wifi.rebooting"))
+                }
+            }
         )
     }
 

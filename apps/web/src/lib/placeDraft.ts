@@ -13,7 +13,7 @@
 import { useSyncExternalStore } from "react";
 import type { LppReading, SelfInfo } from "@meshnet/meshcore";
 import { hasPosition } from "./geo.js";
-import { readSetting, writeSetting } from "./storage.js";
+import { draftStorage } from "./draftStorage.js";
 
 export type PlaceSource = "phone" | "radio" | "point";
 
@@ -31,39 +31,24 @@ export interface PlaceDraft {
 
 export const sendsRough = (draft: PlaceDraft): boolean => draft.rough && draft.source !== "point";
 
-const KEY = "meshnet.placeDrafts";
-const ROUGH_KEY = "meshnet.placeRough";
-let drafts: Record<string, PlaceDraft> = readSetting<Record<string, PlaceDraft>>(KEY, {});
-let roughBy: Record<string, boolean> = readSetting<Record<string, boolean>>(ROUGH_KEY, {});
-const listeners = new Set<() => void>();
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const drafts = draftStorage<PlaceDraft>("meshnet.placeDrafts");
+const roughBy = draftStorage<boolean>("meshnet.placeRough", 0);
+
+export function flushPlaceDrafts(): void {
+  drafts.flush();
+  roughBy.flush();
+}
 
 /** A channel's index names a different channel on another radio, so the radio is part of the slot. */
 const slot = (radio: string, conversation: string) => `${radio}/${conversation}`;
 
-function save(): void {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = null;
-  writeSetting(KEY, drafts);
-}
-
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => saveTimer && save());
-
 export function getPlace(radio: string, conversation: string): PlaceDraft | null {
-  return drafts[slot(radio, conversation)] ?? null;
+  return drafts.get(slot(radio, conversation));
 }
 
 /** The place of a conversation put, changed or taken away; the phone's fixes change it often, so the disk hears of it a little later. */
 export function setPlace(radio: string, conversation: string, draft: PlaceDraft | null): void {
-  const key = slot(radio, conversation);
-  const was = drafts[key] ?? null;
-  if (JSON.stringify(was) === JSON.stringify(draft)) return;
-  drafts = { ...drafts };
-  if (draft) drafts[key] = draft;
-  else delete drafts[key];
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(save, 400);
-  for (const listener of listeners) listener();
+  drafts.set(slot(radio, conversation), draft);
 }
 
 export function updatePlace(radio: string, conversation: string, patch: Partial<PlaceDraft>): void {
@@ -72,25 +57,16 @@ export function updatePlace(radio: string, conversation: string, patch: Partial<
 }
 
 export function usePlace(radio: string, conversation: string): PlaceDraft | null {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => getPlace(radio, conversation),
-  );
+  return useSyncExternalStore(drafts.subscribe, () => getPlace(radio, conversation));
 }
 
 /** Whether a new place of the writer starts rough here: as the last one did, else rough where many read. */
 export function startsRough(radio: string, conversation: string, many: boolean): boolean {
-  return roughBy[slot(radio, conversation)] ?? many;
+  return roughBy.get(slot(radio, conversation)) ?? many;
 }
 
 export function rememberRough(radio: string, conversation: string, rough: boolean): void {
-  const key = slot(radio, conversation);
-  if (roughBy[key] === rough) return;
-  roughBy = { ...roughBy, [key]: rough };
-  writeSetting(ROUGH_KEY, roughBy);
+  roughBy.set(slot(radio, conversation), rough);
 }
 
 /** A fix the phone gave, as `phonePosition` keeps it. */

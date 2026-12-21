@@ -27,6 +27,7 @@ import { emptyNav, getNav, replaceNav, type Nav } from "./nav.js";
 import { createRadioSession, getActiveSession, releaseRadioSession, setActiveSession } from "./session.js";
 import { readSetting, writeSetting } from "./storage.js";
 import { toast } from "./toast.js";
+import { unreadSplit } from "./tray.js";
 import { t } from "../i18n/index.js";
 
 /** Maximum number of radios connected simultaneously. */
@@ -91,6 +92,7 @@ function summaryKey(slot: RadioSlot): string {
   const s = slot.session.getState();
   const l = slot.link.getState();
   const mv = ownBatteryMv(s);
+  const split = unreadSplit(s);
   return [
     slot.id === activeSlotId ? "1" : "0",
     s.self?.key ?? "",
@@ -105,6 +107,8 @@ function summaryKey(slot: RadioSlot): string {
     s.self?.frequencyKhz ?? "",
     mv ?? "",
     totalUnread(s),
+    split.direct,
+    split.chats,
   ].join("|");
 }
 

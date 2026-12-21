@@ -20,24 +20,25 @@ export async function actOnCard(
   const { radio } = noticeTarget(action.tag);
   const conversation = noticeConversation(action.tag);
   if (!radio || !conversation || !/^[0-9a-f]{64}$/i.test(radio)) return "unavailable";
-  const session = sessions.find((s) => s.getState().self?.key === radio);
+  const radioLower = radio.toLowerCase();
+  const session = sessions.find((s) => s.getState().self?.key.toLowerCase() === radioLower);
   if (action.action === "read") {
     if (!session) return "unavailable";
     session.markRead(conversation);
     return "done";
   }
+  const body = action.text.trim();
+  if (!body) return "done";
   if (!session?.isReady) {
-    const earlier = getDraft(radio, conversation);
-    setDraft(radio, conversation, earlier ? earlier + "\n" + action.text : action.text);
+    const earlier = getDraft(radioLower, conversation);
+    setDraft(radioLower, conversation, earlier ? earlier + "\n" + body : body);
     return "draft";
   }
-  await quickReply(session, radio, conversation, action.text);
+  await quickReply(session, radioLower, conversation, body);
   return "done";
 }
 
-async function quickReply(session: MeshSession, radio: string, conversation: string, text: string): Promise<void> {
-  const body = text.trim();
-  if (!body) return;
+async function quickReply(session: MeshSession, radio: string, conversation: string, body: string): Promise<void> {
   const state = session.getState();
   const target = parseConversation(conversation);
   const contact = target.kind === "contact" ? state.contacts[target.key] : undefined;
@@ -51,7 +52,7 @@ async function quickReply(session: MeshSession, radio: string, conversation: str
     return;
   }
   for (const part of splitParts(pack(body), cost.budget)) {
-    if (!session.isReady || session.getState().self?.key !== radio) throw new Error("not connected");
+    if (!session.isReady || session.getState().self?.key.toLowerCase() !== radio) throw new Error("not connected");
     await session.sendText(conversation, part);
   }
 }

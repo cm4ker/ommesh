@@ -83,7 +83,7 @@ const COMPUTED_TOKENS = [
   { name: "--bubble-bad", css: "var(--bubble-bad)" },
 ];
 
-const BUBBLE_TOKEN_LIST: BubbleToken[] = ["text", "textMuted", "textFaint", "accent", "danger"];
+const BUBBLE_TOKEN_LIST: BubbleToken[] = ["text", "textMuted", "textFaint", "accent", "danger", "warning"];
 const SHARED_TOKEN_LIST: SharedToken[] = [
   "toastBg",
   "toastBorder",

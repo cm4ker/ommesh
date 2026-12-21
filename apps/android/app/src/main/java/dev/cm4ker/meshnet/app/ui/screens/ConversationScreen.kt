@@ -5480,8 +5480,8 @@ private fun MessageBubbleSurface(
     val bubbleBg = when {
         picked -> c.accent
         isBad -> c.bubbleBad
-        isIncomplete -> c.warning.copy(alpha = 0.08f)
-        isAssembling -> c.bubbleIn.copy(alpha = 0.72f)
+        isIncomplete -> c.bubbleIncomplete
+        isAssembling -> c.bubbleAssembling
         isOut -> c.bubbleOut
         else -> c.bubbleIn
     }
@@ -5490,6 +5490,7 @@ private fun MessageBubbleSurface(
     val faintColor = if (picked) c.accentContrast.copy(alpha = 0.7f) else c.bubbleTextFaint
     val accentColor = if (picked) c.accentContrast else c.bubbleAccent
     val dangerColor = if (picked) c.accentContrast else c.bubbleDanger
+    val warningColor = if (picked) c.accentContrast else c.bubbleWarning
     val partsBadgeText = assembly?.let { asm ->
         if (asm.status == MultipartAssemblyStatus.COMPLETE) {
             i18n("chats.multipart.badgeComplete", "total" to asm.total)
@@ -5499,13 +5500,13 @@ private fun MessageBubbleSurface(
     }
     val partsBadgeBg = when {
         picked -> c.accentContrast.copy(alpha = 0.16f)
-        isIncomplete -> c.warning.copy(alpha = 0.18f)
+        isIncomplete -> warningColor.copy(alpha = 0.18f)
         isAssembling -> accentColor.copy(alpha = 0.15f)
         else -> textColor.copy(alpha = 0.09f)
     }
     val partsBadgeColor = when {
         picked -> c.accentContrast
-        isIncomplete -> c.warning
+        isIncomplete -> warningColor
         isAssembling -> accentColor
         else -> mutedColor
     }
@@ -5603,7 +5604,7 @@ private fun MessageBubbleSurface(
             .then(
                 when {
                     highlightMatch -> Modifier.border(2.dp, c.accent, bubbleShape)
-                    isIncomplete -> Modifier.border(1.dp, c.warning.copy(alpha = 0.55f), bubbleShape)
+                    isIncomplete -> Modifier.border(1.dp, warningColor.copy(alpha = 0.55f), bubbleShape)
                     isAssembling -> Modifier.drawBehind {
                         val sw = 1.5.dp.toPx()
                         drawRoundRect(
@@ -5705,7 +5706,7 @@ private fun MessageBubbleSurface(
                         }
                         Text(
                             text = stateLabel,
-                            color = if (isIncomplete) c.warning else accentColor,
+                            color = if (isIncomplete) warningColor else accentColor,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 8.dp)
@@ -5721,7 +5722,7 @@ private fun MessageBubbleSurface(
                         assembly.present.forEach { got ->
                             val segColor = when {
                                 got -> accentColor
-                                isIncomplete -> c.warning.copy(alpha = 0.65f)
+                                isIncomplete -> warningColor.copy(alpha = 0.65f)
                                 else -> accentColor.copy(alpha = 0.28f)
                             }
                             Box(
@@ -5829,7 +5830,7 @@ private fun MessageBubbleSurface(
                                                 i18n("chats.multipart.waitingRange", "from" to piece.from, "to" to piece.to, "total" to assembly.total)
                                             }
                                         }
-                                        val gapColor = if (isIncomplete) c.warning else accentColor
+                                        val gapColor = if (isIncomplete) warningColor else accentColor
                                         val gapShape = c.shape(8.dp)
                                         Row(
                                             modifier = Modifier

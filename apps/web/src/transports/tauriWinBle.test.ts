@@ -1,6 +1,8 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { TauriWinBleTransport } from "./tauriWinBle.js";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { NeedsPairingError } from "./types.js";
+import { TauriWinBleTransport, tauriWinBleConnector } from "./tauriWinBle.js";
 
 test("a write that fails ends the link and lets the shell close it", async () => {
   const calls: [string, Record<string, unknown>][] = [];
@@ -47,4 +49,45 @@ test("two Windows BLE links route sends separately and only the matching drop cl
     ["winble_send", 3], ["winble_send", 4], ["winble_disconnect", 3],
     ["winble_send", 4], ["winble_disconnect", 4],
   ]);
+});
+
+test("aborting during winble_begin_pair cancels pairing and does not surface NeedsPairingError", async (ctx: TestContext) => {
+  Object.defineProperty(globalThis, "window", { value: { crypto: globalThis.crypto }, configurable: true });
+  ctx.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+
+  const calls: string[] = [];
+  let finishPair!: (v: { status: "pin"; name: string }) => void;
+  let pairStarted!: () => void;
+  const started = new Promise<void>((resolve) => { pairStarted = resolve; });
+
+  mockIPC((cmd) => {
+    calls.push(cmd);
+    if (cmd === "plugin:event|listen") return 1;
+    if (cmd === "plugin:event|unlisten") return null;
+    if (cmd === "winble_connect") throw "NEEDS_PAIRING";
+    if (cmd === "winble_begin_pair") {
+      pairStarted();
+      return new Promise((resolve) => { finishPair = resolve; });
+    }
+    if (cmd === "winble_cancel_pair") return null;
+    return null;
+  });
+
+  const abort = new AbortController();
+  const connecting = tauriWinBleConnector.connect(
+    { id: "AA:BB:CC:DD:EE:FF", name: "Radio", detail: null, rssi: null },
+    { signal: abort.signal },
+  );
+  await started;
+  abort.abort();
+  finishPair({ status: "pin", name: "Radio" });
+  await assert.rejects(connecting, (err: unknown) => {
+    assert.ok(!(err instanceof NeedsPairingError), "cancelled connect must not throw NeedsPairingError");
+    assert.match(String(err), /cancelled/);
+    return true;
+  });
+  assert.ok(calls.includes("winble_cancel_pair"), "winble_cancel_pair must be called on abort");
 });

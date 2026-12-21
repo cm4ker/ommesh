@@ -106,7 +106,7 @@
   "tag.lowCharge": "{name}, заряд низкий: {percent}%",
   "tag.offline": "{name}, не подключено",
   "group.title": { "one": "{count} узел в одном месте", "few": "{count} узла в одном месте", "many": "{count} узлов в одном месте", "other": "{count} узла в одном месте" },
-  "error.onePluginRadio": "Модуль Bluetooth поддерживает одно радио. Сначала отключите его или подключите другое по USB или Wi-Fi.",
+  "error.onePluginRadio": "На этом компьютере по Bluetooth можно подключить только одно радио. Сначала отключите его или используйте USB или Wi-Fi.",
   "error.pickRadio": "выберите радио в списке",
   "error.pickPort": "выберите порт в списке",
   "error.typeAddress": "введите адрес радио",

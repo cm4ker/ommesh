@@ -144,8 +144,20 @@ export const tauriWinBleConnector: Connector = {
         // dynamic per-pairing passkey only generate and display the PIN once
         // SMP pairing begins. A phone sharing its radio completes without
         // asking for a PIN (`status: "paired"`), so we reconnect right away.
-        const started = await invoke<PairStart>("winble_begin_pair", { address: device.id });
-        if (options?.signal?.aborted) throw error;
+        const cancelPairing = () => {
+          void invoke("winble_cancel_pair", { address: device.id }).catch(() => undefined);
+        };
+        options?.signal?.addEventListener("abort", cancelPairing, { once: true });
+        let started: PairStart;
+        try {
+          started = await invoke<PairStart>("winble_begin_pair", { address: device.id });
+        } finally {
+          options?.signal?.removeEventListener("abort", cancelPairing);
+        }
+        if (options?.signal?.aborted) {
+          cancelPairing();
+          throw new Error("connection cancelled");
+        }
         if (started.status === "pin") {
           throw new NeedsPairingError(t("connect.error.notPaired", { name: device.name }));
         }

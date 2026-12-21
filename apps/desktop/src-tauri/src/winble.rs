@@ -233,8 +233,8 @@ impl WinBle {
             Ok(Some(answer)) => Ok(answer),
             Ok(None) => Ok(Err("the BLE worker dropped the job".into())),
             Err(Stalled) => {
-                let links = life.links.retire();
                 self.replace(&life);
+                let links = life.links.retire();
                 Err(links)
             }
         }

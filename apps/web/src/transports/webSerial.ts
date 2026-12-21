@@ -204,18 +204,45 @@ function describe(port: SerialPort): string {
   return t("connect.transport.serialPort");
 }
 
-function found(port: SerialPort, index: number): FoundDevice {
+function found(port: SerialPort, id: string): FoundDevice {
   const info = port.getInfo();
   const usb = info.usbVendorId !== undefined ? { vid: info.usbVendorId, pid: info.usbProductId ?? 0 } : undefined;
-  return { id: String(index), name: describe(port), detail: null, rssi: null, usb };
+  return { id, name: describe(port), detail: null, rssi: null, usb };
 }
 
-/** The port a remembered device names: the browser lists the ports it was given, and the device keeps its place in that list. */
-async function portOf(device: FoundDevice): Promise<SerialPort | undefined> {
-  return (await navigator.serial.getPorts())[Number(device.id)];
+// getPorts() can change order while the picker or port settings are open.
+// Keep a handle's identity for this page. Only an unambiguous USB model can
+// be matched on a later visit. Never recycle its ID for a replacement here.
+const handles = new WeakMap<SerialPort, string>();
+const claimed = new Set<string>();
+
+async function grantedPorts() {
+  const ports = await navigator.serial.getPorts();
+  const models = ports.map((port) => {
+    const { usbVendorId: vid, usbProductId: pid } = port.getInfo();
+    return vid !== undefined && pid !== undefined ? `usb:${vid}:${pid}` : null;
+  });
+  return ports.map((port, i) => {
+    let id = handles.get(port);
+    if (!id) {
+      const model = models[i];
+      id = model && !claimed.has(model) && models.indexOf(model) === models.lastIndexOf(model)
+        ? model
+        : `port:${crypto.getRandomValues(new Uint32Array(4)).join("-")}`;
+      handles.set(port, id);
+      if (model) claimed.add(model);
+    }
+    return { port, id };
+  });
 }
 
-/** By the board on it: the browser numbers its ports anew, but the maker and the product stay. */
+async function portOf(device: FoundDevice): Promise<SerialPort> {
+  const match = (await grantedPorts()).find(({ id }) => id === device.id);
+  if (!match) throw new Error(t("connect.error.pickPort"));
+  return match.port;
+}
+
+/** Preserve the existing per-model baud rate and line settings. */
 function keyOf(device: FoundDevice): string {
   return `web:${device.name}`;
 }
@@ -233,17 +260,15 @@ export const webSerialConnector: Connector = {
 
   async remembered() {
     try {
-      return (await navigator.serial.getPorts()).map(found);
+      return (await grantedPorts()).map(({ port, id }) => found(port, id));
     } catch {
       return [];
     }
   },
 
   async connect(device) {
-    let port: SerialPort | undefined;
-    if (device) port = await portOf(device);
-    port ??= await navigator.serial.requestPort();
-    const settings = portSettings(keyOf(device ?? found(port, -1)));
+    const port = device ? await portOf(device) : await navigator.serial.requestPort();
+    const settings = portSettings(keyOf(device ?? found(port, "")));
     const transport = new WebSerialTransport(port, settings.baud, settings.lines === "auto" ? null : linesOf(settings.lines));
     await transport.open();
     return transport;
@@ -255,7 +280,6 @@ export const webSerialConnector: Connector = {
     autoLines: () => null,
     async openRaw(device, baud) {
       const port = await portOf(device);
-      if (!port) throw new Error(t("connect.error.pickPort"));
       await port.open({ baudRate: baud });
       const raw = new WebRawPort(port);
       try {

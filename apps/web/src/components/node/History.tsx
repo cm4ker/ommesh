@@ -127,9 +127,10 @@ export function History({ contact }: { contact: ContactRecord }) {
         ) : (
           <Section title={t("node.history.ranges")}>
             <div className="ranges">
-              {shown.series.map((s, i) => (
-                <RangeRow key={i} summary={lppTypeName(s.lppType) === "power" ? powerSummary(s, shown.series) : s} />
-              ))}
+              {shown.series.map((s, i) => {
+                const summary = lppTypeName(s.lppType) === "power" ? powerSummary(s, shown.series) : s;
+                return <RangeRow key={i} summary={summary} estimated={summary !== s} />;
+              })}
             </div>
           </Section>
         )
@@ -141,7 +142,7 @@ export function History({ contact }: { contact: ContactRecord }) {
   );
 }
 
-function RangeRow({ summary: raw }: { summary: SeriesSummary }) {
+function RangeRow({ summary: raw, estimated }: { summary: SeriesSummary; estimated: boolean }) {
   const kind = lppTypeName(raw.lppType);
   const known = scaleOf(kind, useUnits());
   // Rounded off the float dust of the multiplication (0.029 A is 29.000000000000004 mA).
@@ -161,7 +162,7 @@ function RangeRow({ summary: raw }: { summary: SeriesSummary }) {
   return (
     <div className="range">
       <span className="range-name">
-        <span>{label}</span>
+        <span>{estimated ? "≈ " : ""}{label}</span>
         <span className="muted small">{unit ? t("node.history.channelUnit", { channel: summary.channel, unit }) : t("node.history.channel", { channel: summary.channel })}</span>
       </span>
       <span className="range-plot" title={t("node.history.rangeTitle", { min: summary.min, mean: summary.avg, max: summary.max, unit })}>

@@ -278,6 +278,19 @@ object NodeAdminHelpers {
         val points: List<Double>
     )
 
+    /** Bound sub-watt power from the same channel when only whole-watt summaries are available. */
+    fun powerSummary(ch: SensorSeriesChannel, series: List<SensorSeriesChannel>): SensorSeriesChannel {
+        if (SensorUnitMath.lppTypeName(ch.lppType) != "power" || ch.points.isNotEmpty()) return ch
+        fun onChannel(kind: String) = series.firstOrNull {
+            it.channel == ch.channel && SensorUnitMath.lppTypeName(it.lppType) == kind
+        }
+        val volts = onChannel("voltage") ?: return ch
+        val amps = onChannel("current") ?: return ch
+        // Both voltage endpoints matter for negative current and for changes in direction.
+        val bounds = doubleArrayOf(volts.min * amps.min, volts.min * amps.max, volts.max * amps.min, volts.max * amps.max)
+        return ch.copy(min = bounds.min(), max = bounds.max(), avg = volts.avg * amps.avg)
+    }
+
     fun summarizeSeries(
         ch: SensorSeriesChannel,
         unitTemp: String,
@@ -2843,12 +2856,13 @@ fun NodeHistoryScreen(
 
                         data.series.forEachIndexed { idx, ch ->
                             if (idx > 0) OmmeshRowDivider()
-                            val summary = remember(ch, appPrefs.unitTemp, appPrefs.unitPressure) {
-                                NodeAdminHelpers.summarizeSeries(ch, appPrefs.unitTemp, appPrefs.unitPressure)
+                            val shown = NodeAdminHelpers.powerSummary(ch, data.series)
+                            val summary = remember(shown, appPrefs.unitTemp, appPrefs.unitPressure) {
+                                NodeAdminHelpers.summarizeSeries(shown, appPrefs.unitTemp, appPrefs.unitPressure)
                             }
                             val typeName = SensorUnitMath.lppTypeName(ch.lppType)
                             val title = if (typeName != "unknown") {
-                                i18n("node.history.kind.$typeName")
+                                (if (shown !== ch) "≈ " else "") + i18n("node.history.kind.$typeName")
                             } else {
                                 i18n("node.history.unknownType", "type" to ch.lppType)
                             }

@@ -251,13 +251,14 @@ export function powerWatts(reading: { channel: number; watts: number }, readings
 
 /**
  * A power series, which comes in whole watts too, so a sensor drawing 0.4 W reads 0 all through.
- * With voltage and current on its channel, their product stands in: the means multiplied for the
- * mean, the lows and the highs for the ends, which bound the range rather than measure it.
+ * Only marginal summaries are available. Estimate the mean from the two means. Include
+ * all four products in the bounds since the current can be negative or change direction.
  */
 export function powerSummary(summary: SeriesSummary, series: readonly SeriesSummary[]): SeriesSummary {
   const on = (type: LppReading["type"]) => series.find((s) => s.channel === summary.channel && lppTypeName(s.lppType) === type);
   const volts = on("voltage");
   const amps = on("current");
   if (!volts || !amps) return summary;
-  return { ...summary, min: volts.min * amps.min, max: volts.max * amps.max, avg: volts.avg * amps.avg };
+  const bounds = [volts.min * amps.min, volts.min * amps.max, volts.max * amps.min, volts.max * amps.max];
+  return { ...summary, min: Math.min(...bounds), max: Math.max(...bounds), avg: volts.avg * amps.avg };
 }

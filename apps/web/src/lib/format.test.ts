@@ -182,3 +182,17 @@ test("a past moment shows clock time today, Yesterday the day before, and the da
   assert.ok(!clockPast(olderThisYear, now).includes("2026"), `expected month+day without year, got ${clockPast(olderThisYear, now)}`);
   assert.ok(clockPast(prevYear, now).includes("2025"), `expected year for previous year, got ${clockPast(prevYear, now)}`);
 });
+
+test("power bounds include signed current for a varying supply", () => {
+  const watts = { channel: 3, lppType: 0x80, min: 0, avg: 0, max: 0 };
+  const volts = { channel: 3, lppType: 0x74, min: 4.5, avg: 4.81, max: 5 };
+  const amps = { channel: 3, lppType: 0x75, min: -0.006, avg: -0.006, max: -0.006 };
+  const range = (s: SeriesSummary) => {
+    const { min, avg, max } = powerSummary(watts, [volts, s, watts]);
+    return [min, avg, max].map((w) => Math.round(w * 1000));
+  };
+  assert.deepEqual(range(amps), [-30, -29, -27]);
+  assert.deepEqual(range({ ...amps, avg: 0, max: 0.01 }), [-30, 0, 50]);
+  assert.deepEqual(range({ ...amps, min: 0, avg: 0, max: 0 }), [0, 0, 0]);
+  assert.equal(powerSummary(watts, [volts, { ...amps, channel: 2 }]), watts);
+});

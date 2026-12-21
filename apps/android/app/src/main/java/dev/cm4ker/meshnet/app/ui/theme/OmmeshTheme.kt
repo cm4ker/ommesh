@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
@@ -100,6 +101,7 @@ data class OmmeshColors(
     val bubbleTextFaint: Color = textFaint,
     val bubbleAccent: Color = accent,
     val bubbleDanger: Color = danger,
+    val bubbleWarning: Color = warning,
     val bubbleIsDark: Boolean = isDark,
     val look: ThemeLook? = null
 ) {
@@ -110,6 +112,10 @@ data class OmmeshColors(
     val successSubtle: Color get() = lerp(bg, success, 0.14f)
     val warningSubtle: Color get() = lerp(bg, warning, 0.14f)
     val bubbleBad: Color get() = lerp(bubbleOut, danger, 0.26f)
+    // Keep the bubble ink on its own surface, even over a contrasting chat wallpaper.
+    val bubbleIncomplete: Color get() = warning.copy(alpha = 0.08f).compositeOver(bubbleIn)
+    val bubbleAssembling: Color get() =
+        if (bubbleIsDark != isDark) bubbleIn else bubbleIn.copy(alpha = 0.72f).compositeOver(bg)
     val onFill: Color get() = OmmeshSharedTokens.onFill
     val isSquareLook: Boolean get() = look != null
 
@@ -414,6 +420,7 @@ val OnyxColors = OmmeshColors(
     bubbleTextFaint = Color(0xFF66666E),
     bubbleAccent = Color(0xFF1F6FD6),
     bubbleDanger = Color(0xFFC62828),
+    bubbleWarning = Color(0xFF704000),
     bubbleIsDark = false
 )
 

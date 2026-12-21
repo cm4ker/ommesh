@@ -3,7 +3,7 @@ import { bubbleVariable, cssVariable, defaultDark, defaultLight, findTheme, shar
 import { paintSystemBars } from "../lib/systemBars.js";
 import { settingWritten } from "../lib/storage.js";
 
-const BUBBLE_TOKENS: BubbleToken[] = ["text", "textMuted", "textFaint", "accent", "danger"];
+const BUBBLE_TOKENS: BubbleToken[] = ["text", "textMuted", "textFaint", "accent", "danger", "warning"];
 
 const KEY = "meshnet.theme";
 /** The chosen theme's ground, for the boot screen `index.html` paints before this runs. */

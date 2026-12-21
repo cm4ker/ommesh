@@ -827,6 +827,17 @@ button.hop {
   border: 1px solid color-mix(in oklab, var(--warning) 55%, var(--border-strong));
   background: color-mix(in oklab, var(--warning) 7%, var(--bubble-in));
 }
+/* Inverted palettes (Onyx): the bubble's ink must not be paired with the
+   chat ground, and warning text needs the bubble's own contrast too. */
+:where(:root[data-bubbles]) .bubble.assembling {
+  --warning: var(--bubble-warning);
+}
+:where(:root[data-bubbles] .msg:not(.out)) .bubble.assembling:not(.incomplete) {
+  background: var(--bubble-in);
+}
+:where(:root[data-bubbles]) .chat-inner .msg.picked .bubble.assembling {
+  --warning: var(--accent-contrast);
+}
 .asm-head {
   display: flex;
   align-items: center;

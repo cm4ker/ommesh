@@ -40,6 +40,7 @@ export interface BubblePalette {
   textFaint: string;
   accent: string;
   danger: string;
+  warning: string;
 }
 
 export type BubbleToken = Exclude<keyof BubblePalette, "appearance">;
@@ -347,6 +348,7 @@ export const themes: Theme[] = [
       textFaint: "#66666e",
       accent: "#1f6fd6",
       danger: "#c62828",
+      warning: "#704000",
     },
   },
   {

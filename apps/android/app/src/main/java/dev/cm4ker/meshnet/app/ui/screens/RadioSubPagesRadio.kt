@@ -1719,16 +1719,11 @@ private fun buildLppOwnTile(
             unit = "°/s",
             wide = true
         )
-        "colour" -> {
-            val r = (reading.x ?: 0.0).roundToInt().coerceIn(0, 255)
-            val g = (reading.y ?: 0.0).roundToInt().coerceIn(0, 255)
-            val b = (reading.z ?: 0.0).roundToInt().coerceIn(0, 255)
-            OwnTileUi(
-                id = "readings.col_${reading.channel}",
-                label = OmmeshI18n.t("radio.readings.colour", lang = lang),
-                value = String.format(Locale.US, "#%02X%02X%02X", r, g, b)
-            )
-        }
+        "colour" -> OwnTileUi(
+            id = "readings.col_${reading.channel}",
+            label = OmmeshI18n.t("radio.readings.colour", lang = lang),
+            value = reading.colourHex ?: "—"
+        )
         "unixTime" -> OwnTileUi(
             id = "readings.unix_${reading.channel}",
             label = OmmeshI18n.t("radio.readings.unixTime", lang = lang),

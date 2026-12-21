@@ -1317,6 +1317,7 @@ private fun lppValuePartsRu(
             val secUnit = OmmeshI18n.t("common.seconds", "count" to "").trim()
             "$x, $y, $z °/$secUnit" to null
         }
+        "colour" -> (r.colourHex ?: "—") to null
         "digitalIn", "digitalOut", "presence", "switch" -> (if ((v ?: 0.0) != 0.0) "1" else "0") to null
         else -> (v?.let { formatNumberRu(it, 2, 0) } ?: "—") to null
     }

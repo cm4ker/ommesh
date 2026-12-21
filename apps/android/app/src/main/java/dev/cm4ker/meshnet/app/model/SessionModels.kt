@@ -164,7 +164,8 @@ data class LppReadingRecord(
     val alt: Double? = null,
     val x: Double? = null,
     val y: Double? = null,
-    val z: Double? = null
+    val z: Double? = null,
+    val colourHex: String? = null
 )
 
 @Immutable
@@ -1384,7 +1385,20 @@ data class SessionSnapshot(
                                         alt = if (type == "gps") ro.optDouble("alt").takeUnless { it.isNaN() } else null,
                                         x = if (ro.has("x") && !ro.isNull("x")) ro.optDouble("x") else null,
                                         y = if (ro.has("y") && !ro.isNull("y")) ro.optDouble("y") else null,
-                                        z = if (ro.has("z") && !ro.isNull("z")) ro.optDouble("z") else null
+                                        z = if (ro.has("z") && !ro.isNull("z")) ro.optDouble("z") else null,
+                                        colourHex = if (type == "colour") {
+                                            // LPP 0x87 sends RGB bytes. Axis fields belong to motion sensors.
+                                            fun component(key: String): Int? {
+                                                val n = (ro.opt(key) as? Number)?.toDouble() ?: return null
+                                                return n.toInt().takeIf { it in 0..255 && it.toDouble() == n }
+                                            }
+                                            val r = component("r")
+                                            val g = component("g")
+                                            val b = component("b")
+                                            if (r != null && g != null && b != null) {
+                                                String.format(java.util.Locale.ROOT, "#%02X%02X%02X", r, g, b)
+                                            } else null
+                                        } else null
                                     )
                                 )
                             }

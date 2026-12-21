@@ -29,11 +29,22 @@ class TauriTcpTransport extends BaseTransport {
     const onClosed = new Channel<string>();
     onClosed.onmessage = (reason) => this.emitClose(new Error(reason || "the radio closed the connection"));
     this.id = await invoke<number>("tcp_open", { host, port, timeoutMs: TCP_CONNECT_TIMEOUT_S * 1000, onData, onClosed });
+    if (this.isClosed) throw this.closeReason ?? new Error(t("connect.error.connectionClosed"));
   }
 
   async send(frame: Uint8Array): Promise<void> {
     if (this.isClosed || this.id === null) throw new Error(t("connect.error.connectionClosed"));
-    await invoke("tcp_write", { id: this.id, data: Array.from(frameForStream(frame)) });
+    try {
+      await invoke("tcp_write", { id: this.id, data: Array.from(frameForStream(frame)) });
+    } catch (error) {
+      // A prefix of the frame may have reached the socket. Start the next one on a fresh stream.
+      const reason = error instanceof Error ? error : new Error(String(error));
+      if (!this.isClosed) {
+        this.emitClose(reason);
+        void this.shutdown();
+      }
+      throw reason;
+    }
   }
 
   protected async shutdown(): Promise<void> {

@@ -187,6 +187,26 @@ async function infoOf(path: string): Promise<PortInfo | undefined> {
   return (await SerialPort.available_ports().catch(() => ({}) as Record<string, PortInfo>))[path];
 }
 
+/** Stop even when the panel closes during a slow port enumeration. */
+export async function scanPorts(
+  available: () => Promise<Record<string, PortInfo>>,
+  onFound: (devices: FoundDevice[]) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return;
+  const list = async () => {
+    const ports = await available();
+    if (signal.aborted) return;
+    const devices = Object.entries(ports).map(([path, info]) => portDevice(path, info));
+    devices.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+    onFound(devices);
+  };
+  await list();
+  if (signal.aborted) return;
+  const timer = setInterval(() => void list().catch(() => undefined), 2000);
+  signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+}
+
 export const tauriSerialConnector: Connector = {
   id: "tauri-serial",
   kind: "serial",
@@ -200,15 +220,7 @@ export const tauriSerialConnector: Connector = {
 
   async scan(onFound, signal) {
     const { SerialPort } = await serial();
-    const list = async () => {
-      const ports = await SerialPort.available_ports();
-      const devices = Object.entries(ports).map(([path, info]) => portDevice(path, info));
-      devices.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
-      onFound(devices);
-    };
-    await list();
-    const timer = setInterval(() => void list().catch(() => undefined), 2000);
-    signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    await scanPorts(() => SerialPort.available_ports(), onFound, signal);
   },
 
   async remembered() {

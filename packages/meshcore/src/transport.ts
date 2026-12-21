@@ -28,23 +28,29 @@ export abstract class BaseTransport implements Transport {
 
   private frameListeners = new Set<(frame: Uint8Array) => void>();
   private closeListeners = new Set<(reason: Error | null) => void>();
-  private closed = false;
+  protected closeReason: Error | null | undefined;
 
   abstract send(frame: Uint8Array): Promise<void>;
   protected abstract shutdown(): Promise<void>;
 
   onFrame(listener: (frame: Uint8Array) => void): () => void {
+    if (this.isClosed) return () => {};
     this.frameListeners.add(listener);
     return () => this.frameListeners.delete(listener);
   }
 
   onClose(listener: (reason: Error | null) => void): () => void {
+    // A shell can already have reported a drop while the caller awaited connect().
+    if (this.closeReason !== undefined) {
+      listener(this.closeReason);
+      return () => {};
+    }
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
   }
 
   get isClosed(): boolean {
-    return this.closed;
+    return this.closeReason !== undefined;
   }
 
   protected emitFrame(frame: Uint8Array): void {
@@ -59,8 +65,8 @@ export abstract class BaseTransport implements Transport {
 
   /** Idempotent: a link that drops and is then closed reports once. */
   protected emitClose(reason: Error | null): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.isClosed) return;
+    this.closeReason = reason;
     for (const listener of this.closeListeners) {
       try {
         listener(reason);
@@ -73,7 +79,7 @@ export abstract class BaseTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.isClosed) return;
     try {
       await this.shutdown();
     } finally {

@@ -8,10 +8,10 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import { BaseTransport, frameForStream, StreamFrameDecoder } from "@meshnet/meshcore";
 import { addressOf, knownAddresses, TCP_CONNECT_TIMEOUT_S } from "./tcp.js";
-import type { Connector } from "./types.js";
+import type { Connector, FoundDevice } from "./types.js";
 import { t } from "../i18n/index.js";
 
-interface MeshTcpPlugin {
+export interface MeshTcpPlugin {
   open(options: { host: string; port: number; timeout?: number }): Promise<{ id: string }>;
   write(options: { id: string; data: string }): Promise<void>;
   close(options: { id: string }): Promise<void>;
@@ -50,15 +50,25 @@ function fromBase64(data: string): Uint8Array {
 /** Open connections by the plugin's id; the plugin's events carry the id. */
 const routes = new Map<string, CapacitorTcpTransport>();
 
-let listening: Promise<unknown> | null = null;
+// Both phone plugins start reading as soon as they resolve open(). A close can
+// reach JavaScript before the continuation registers the returned socket ID.
+let opening = 0;
+const earlyCloses = new Map<string, Error>();
+let listening: Promise<void> | null = null;
 
-/** One listener per event for the app's lifetime, in place before the first connection can say anything. */
-function listen(api: MeshTcpPlugin): Promise<unknown> {
-  listening ??= Promise.all([
-    api.addListener("data", (event) => routes.get(event.id)?.receive(event.data)),
-    api.addListener("closed", (event) => routes.get(event.id)?.dropped(event.error)),
-  ]);
-  return listening;
+/** Keep one pair of listeners. A failed setup must be retryable without duplicate callbacks. */
+async function listen(api: MeshTcpPlugin): Promise<void> {
+  const data = await api.addListener("data", (event) => routes.get(event.id)?.receive(event.data));
+  try {
+    await api.addListener("closed", (event) => {
+      const route = routes.get(event.id);
+      if (route) route.dropped(event.error);
+      else if (opening) earlyCloses.set(event.id, new Error(event.error || "the radio closed the connection"));
+    });
+  } catch (error) {
+    await data.remove().catch(() => undefined);
+    throw error;
+  }
 }
 
 class CapacitorTcpTransport extends BaseTransport {
@@ -85,7 +95,17 @@ class CapacitorTcpTransport extends BaseTransport {
 
   async send(frame: Uint8Array): Promise<void> {
     if (this.isClosed) throw new Error(t("connect.error.connectionClosed"));
-    await this.api.write({ id: this.id, data: toBase64(frameForStream(frame)) });
+    try {
+      await this.api.write({ id: this.id, data: toBase64(frameForStream(frame)) });
+    } catch (error) {
+      // A prefix of the frame may have reached the socket. Start the next one on a fresh stream.
+      const reason = error instanceof Error ? error : new Error(String(error));
+      if (!this.isClosed) {
+        this.emitClose(reason);
+        void this.shutdown();
+      }
+      throw reason;
+    }
   }
 
   protected async shutdown(): Promise<void> {
@@ -115,13 +135,26 @@ export const capacitorTcpConnector: Connector = {
 
   async connect(device) {
     if (!device) throw new Error(t("connect.error.typeAddress"));
-    const address = addressOf(device);
-    return withTcp(async (api) => {
-      await listen(api);
-      const { id } = await api.open({ ...address, timeout: TCP_CONNECT_TIMEOUT_S });
-      const transport = new CapacitorTcpTransport(api, id, device.name);
-      knownAddresses.remember(device);
-      return transport;
-    });
+    return withTcp((api) => openMobileTcp(api, device));
   },
 };
+
+export async function openMobileTcp(api: MeshTcpPlugin, device: FoundDevice): Promise<BaseTransport> {
+  const address = addressOf(device);
+  listening ??= listen(api).catch((error) => {
+    listening = null;
+    throw error;
+  });
+  await listening;
+  opening++;
+  try {
+    const { id } = await api.open({ ...address, timeout: TCP_CONNECT_TIMEOUT_S });
+    const error = earlyCloses.get(id);
+    if (error) throw error;
+    const transport = new CapacitorTcpTransport(api, id, device.name);
+    knownAddresses.remember(device);
+    return transport;
+  } finally {
+    if (--opening === 0) earlyCloses.clear();
+  }
+}

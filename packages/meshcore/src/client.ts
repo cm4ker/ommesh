@@ -330,6 +330,10 @@ export class MeshCoreClient {
   }
 
   onClose(listener: (reason: Error | null) => void): () => void {
+    if (this.closedWith !== undefined) {
+      listener(this.closedWith);
+      return () => {};
+    }
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
   }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WatchHandlers, WatchOptions } from "tauri-plugin-serialplugin-api";
-import { portDevice, raisesDtr, TauriSerialTransport } from "./tauriSerial.js";
+import { portDevice, raisesDtr, scanPorts, TauriSerialTransport } from "./tauriSerial.js";
 
 class FakePort {
   handlers: WatchHandlers | null = null;
@@ -106,4 +106,36 @@ test("a USB port is offered as a radio by its product; the board's and Bluetooth
   assert.equal(portDevice("COM1", info("PCI")).role, "port");
   assert.equal(portDevice("COM4", info("Bluetooth")).role, "port");
   assert.equal(portDevice("/dev/ttyS0", info("Unknown")).role, "port");
+});
+
+test("closing the panel during the first USB scan leaves no pending poll", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["setInterval"] });
+  const control = new AbortController();
+  let resolve!: () => void;
+  let calls = 0;
+  let lists = 0;
+  const scan = scanPorts(async () => {
+    calls++;
+    await new Promise<void>((done) => { resolve = done; });
+    return {};
+  }, () => lists++, control.signal);
+  control.abort();
+  resolve();
+  await scan;
+  ctx.mock.timers.tick(6500);
+  assert.deepEqual([calls, lists], [1, 0]);
+});
+
+test("aborting a running USB poll suppresses its late result and the next poll", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["setInterval"] });
+  const control = new AbortController();
+  let calls = 0;
+  let lists = 0;
+  await scanPorts(async () => { calls++; return {}; }, () => lists++, control.signal);
+  assert.deepEqual([calls, lists], [1, 1]);
+  ctx.mock.timers.tick(2000);
+  control.abort();
+  await Promise.resolve();
+  ctx.mock.timers.tick(4000);
+  assert.deepEqual([calls, lists], [2, 1]);
 });

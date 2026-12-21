@@ -327,3 +327,18 @@ test("a frame nothing answers is done once written, and an answer that comes mea
   assert.equal(await client.getDeviceTime(), 1_700_000_000);
   assert.deepEqual(strays, ["ok"]);
 });
+
+test("a drop before client construction is reported once and prevents writes", async () => {
+  for (const reason of [new Error("early disconnect"), null]) {
+    const radio = new FakeRadio();
+    radio.drop(reason);
+    const client = new MeshCoreClient(radio);
+    const events: (Error | null)[] = [];
+    client.onClose((event) => events.push(event));
+    assert.equal(client.isClosed, true);
+    await assert.rejects(client.getDeviceTime(), TransportClosedError);
+    await client.close();
+    assert.deepEqual(events, [reason]);
+    assert.deepEqual(radio.sent, []);
+  }
+});

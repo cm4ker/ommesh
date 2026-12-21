@@ -287,6 +287,13 @@ class ScriptedRadio extends BaseTransport {
     this.emitClose(new Error("gone"));
   }
 
+  /** Simulate a fresh transport connection to the same device, retaining its radio state. */
+  reopen(): this {
+    assert.ok(this.isClosed);
+    this.closeReason = undefined;
+    return this;
+  }
+
   /** The contact whose key the command carries after its code. */
   private contactOf(frame: Uint8Array): Uint8Array | undefined {
     return this.contacts.find((c) => c.subarray(1, 33).every((b, i) => b === frame[1 + i]));
@@ -816,7 +823,7 @@ test("what was read here while the other app was away is told when the radio is 
   assert.equal(session.tellPeer("s:theme", new Uint8Array([1])), false);
   await session.disconnect();
   radio.shared = "phone";
-  await session.connect(radio);
+  await session.connect(radio.reopen());
   await settle();
   assert.deepEqual(marksTold(radio), [{ conversation: bob, timestamp: 1_700_000_050, hash: textHash("one") }]);
   await session.disconnect();
@@ -1817,7 +1824,7 @@ test("removed contacts are kept to be put back, and a node the radio did not kee
   await session.disconnect();
 
   const second = new MeshSession({ storage, now: () => 1_700_000_000_000 });
-  await second.connect(radio);
+  await second.connect(radio.reopen());
   assert.equal(second.getState().removed[bobKey()]?.contact.name, "Bob");
   await second.restoreContact(bobKey());
   assert.equal(radio.contacts.length, 1);
@@ -1837,7 +1844,7 @@ test("removed contacts forgotten are gone for good, the next session included", 
   await session.disconnect();
 
   const second = new MeshSession({ storage, now: () => 1_700_000_000_000 });
-  await second.connect(radio);
+  await second.connect(radio.reopen());
   assert.deepEqual(second.getState().removed, {});
   await assert.rejects(second.restoreContact(bobKey()), /unknown contact/);
 });
@@ -1873,7 +1880,7 @@ test("a contact the radio replaced, or lost while nobody listened, is kept as re
   // And gone again while the app was away.
   again.contacts = [];
   const third = new MeshSession({ storage, now: () => 1_700_000_000_000 });
-  await third.connect(again);
+  await third.connect(again.reopen());
   assert.equal(third.getState().contacts[bobKey()], undefined);
   assert.equal(third.getState().removed[bobKey()]?.by, "radio");
 });
@@ -3229,7 +3236,7 @@ test("history saved before chats knew their keys takes each listed channel's key
   delete saved.chatKeys;
 
   const again = new MeshSession({ storage, now: () => 1_700_000_000_000 });
-  await again.connect(radio);
+  await again.connect(radio.reopen());
   await settle();
   assert.deepEqual(again.getState().messages.map((m) => m.text), ["1"], "the same channel keeps its chat");
   radio.slots[1] = { name: "Deep", secret: new Uint8Array(16).fill(9) };

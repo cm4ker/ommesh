@@ -120,7 +120,10 @@ pub async fn tcp_open(
     std::thread::Builder::new()
         .name(format!("tcp-{id}"))
         .spawn(move || read_loop(app, id, stream, on_data, on_closed))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            state.links.lock().unwrap().remove(&id);
+            e.to_string()
+        })?;
     Ok(id)
 }
 

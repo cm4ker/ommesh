@@ -15,6 +15,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectStageMachineTest {
+    @Test
+    fun onlyUnsupportedTcpAppStartStopsAutomaticAttempts() {
+        val failure = ReconnectPolicy.handshakeFailure(tcp = true, appStartErrorCode = 1)
+        assertEquals(RadioConnectFailure.UNSUPPORTED_COMPANION, failure)
+        assertFalse(ReconnectPolicy.shouldRetryInitialConnect(1, 3, failure))
+        val (state, delay) = ReconnectPolicy.nextDroppedState(LinkReconnectState(), "unsupported", 100L, failure)
+        assertFalse(state.reconnecting)
+        assertEquals(null, delay)
+        assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(false, 1))
+        assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(true, 4))
+        assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(true, null))
+    }
+
 
     @Test
     fun normalRealRadioHandshakeAdvancesThroughAllThreeSteps() {

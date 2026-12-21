@@ -124,6 +124,7 @@
   "error.connectionClosed": "соединение закрыто",
   "error.portClosed": "порт закрыт",
   "error.portNotOpen": "порт не открыт",
+  "error.unsupportedCompanion": "Этот TCP-порт не поддерживает режим компаньона. Подключитесь по USB или Bluetooth либо выберите другой адрес.",
   "error.noAnswer": "{what}: нет ответа за {seconds} с",
   "error.linkDropped": "связь прервалась",
   "error.bluetoothOff": "Bluetooth выключен",

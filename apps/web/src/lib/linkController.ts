@@ -6,7 +6,7 @@
  * without disturbing any other connected radio.
  */
 
-import type { MeshSession, Transport } from "@meshnet/meshcore";
+import { ErrCode, MeshCoreError, type MeshSession, type Transport } from "@meshnet/meshcore";
 import {
   bluetoothOff,
   needsPairing,
@@ -241,6 +241,10 @@ export class LinkController {
         return;
       } catch (error) {
         if (gen !== this.generation || usable) return;
+        if (connector.kind === "tcp" && error instanceof MeshCoreError && error.command === "appStart" && error.code === ErrCode.UnsupportedCmd) {
+          this.set({ phase: "failed", error: t("connect.error.unsupportedCompanion"), attempt: 0, retrying: false });
+          throw error;
+        }
         const off = bluetoothOff(error);
         if (attempt < tries && !needsPairing(error) && !off) continue;
         const message = errorText(error);

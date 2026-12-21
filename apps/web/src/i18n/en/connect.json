@@ -124,6 +124,7 @@
   "error.connectionClosed": "connection closed",
   "error.portClosed": "port closed",
   "error.portNotOpen": "port not open",
+  "error.unsupportedCompanion": "This TCP port does not support companion mode. Connect via USB or Bluetooth, or choose another address.",
   "error.noAnswer": "{what} did not answer in {seconds} s",
   "error.linkDropped": "link dropped",
   "error.bluetoothOff": "Bluetooth is off",

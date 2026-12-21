@@ -18,7 +18,7 @@ internal fun mayConnectBle(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
         PackageManager.PERMISSION_GRANTED
 
-enum class RadioConnectFailure { TRANSIENT, BLUETOOTH_OFF, PAIRING, BLUETOOTH_PERMISSION }
+enum class RadioConnectFailure { TRANSIENT, BLUETOOTH_OFF, PAIRING, BLUETOOTH_PERMISSION, UNSUPPORTED_COMPANION }
 
 internal fun radioConnectFailure(ble: Boolean, cause: Throwable?): RadioConnectFailure = when {
     !ble -> RadioConnectFailure.TRANSIENT

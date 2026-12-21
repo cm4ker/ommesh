@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BaseTransport, type Transport } from "@meshnet/meshcore";
+import { BaseTransport, ByteWriter, Cmd, ErrCode, MeshCoreError, Resp, type Transport } from "@meshnet/meshcore";
 import { BluetoothOffError, type Connector, type FoundDevice } from "../transports/types.js";
 import { cancelConnect, connectWith, disconnect, getLink, reconnectNow } from "./link.js";
 import { demoConnector } from "../transports/demo.js";
@@ -202,4 +202,65 @@ test("a dropped link waits out Bluetooth turned off without asking, and only a t
   await until(() => getLink().phase === "connected");
   assert.equal(getLink().bluetoothOff, false);
   await disconnect();
+});
+
+test("only an explicit APP_START rejection stops TCP link retries", async () => {
+  for (const [failure, expected] of [
+    [new MeshCoreError(ErrCode.UnsupportedCmd, "appStart"), 1],
+    [new MeshCoreError(ErrCode.UnsupportedCmd, "other"), 3],
+    [new Error("appStart: unsupported command"), 3],
+  ] as const) {
+    let calls = 0;
+    const connector: Connector = {
+      ...slowConnector().connector,
+      id: "tcp-fixture",
+      kind: "tcp",
+      mode: "address",
+      connect: async () => {
+        calls++;
+        throw failure;
+      },
+    };
+    try {
+      await assert.rejects(connectWith(connector, radio("test.local")), failure);
+      assert.equal(calls, expected);
+      assert.equal(getLink().phase, "failed");
+      if (expected === 1) assert.match(getLink().error ?? "", /USB.*Bluetooth/);
+    } finally {
+      await disconnect();
+    }
+  }
+});
+
+test("a TCP maintenance listener answers device info then rejects a full session once", async () => {
+  const commands: number[] = [];
+  class Maintenance extends BaseTransport {
+    readonly kind = "tcp" as const;
+    readonly label = "maintenance";
+    async send(frame: Uint8Array): Promise<void> {
+      commands.push(frame[0]!);
+      const answer = frame[0] === Cmd.DeviceQuery
+        ? new ByteWriter().u8(Resp.DeviceInfo).u8(14).u8(175).u8(40).u32(0)
+            .fixedString("01 Jan 2026", 12).fixedString("V3", 40).fixedString("ommesh-fw 1", 20).u8(0).u8(0).toBytes()
+        : Uint8Array.of(Resp.Err, ErrCode.UnsupportedCmd);
+      queueMicrotask(() => this.emitFrame(answer));
+    }
+    protected async shutdown(): Promise<void> {}
+  }
+  const connector: Connector = {
+    ...slowConnector().connector,
+    id: "maintenance",
+    kind: "tcp",
+    mode: "address",
+    connect: async () => new Maintenance(),
+  };
+  try {
+    await assert.rejects(connectWith(connector, radio("test.local")), MeshCoreError);
+    assert.equal(commands[0], Cmd.DeviceQuery);
+    assert.equal(commands.filter((cmd) => cmd === Cmd.AppStart).length, 1);
+    assert.equal(getLink().phase, "failed");
+    assert.match(getLink().error ?? "", /USB.*Bluetooth/);
+  } finally {
+    await disconnect();
+  }
 });

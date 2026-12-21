@@ -618,6 +618,9 @@ pub struct MetaSnapshot {
     #[serde(default)]
     pub unread_reactions: BTreeMap<String, String>,
     pub focused: Option<String>,
+    /// Connection-only protocol result. Callers must not parse localized transport errors.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub app_start_error_code: Option<u8>,
     pub error: Option<String>,
     #[serde(default)]
     pub logins: BTreeMap<String, LoginRecord>,
@@ -725,6 +728,7 @@ impl Default for MetaSnapshot {
             unread: BTreeMap::new(),
             unread_reactions: BTreeMap::new(),
             focused: None,
+            app_start_error_code: None,
             error: None,
             logins: BTreeMap::new(),
             consoles: BTreeMap::new(),
@@ -1671,6 +1675,7 @@ pub struct MeshSession {
     focused_scroll_read: bool,
     focused_at_bottom: bool,
     error: Option<String>,
+    app_start_error_code: Option<u8>,
     pending: HashMap<RequestId, PendingOp>,
     ack_owners: AckOwners,
     incoming_fingerprints: HashMap<String, HashSet<(u32, u64)>>,
@@ -1798,6 +1803,7 @@ impl MeshSession {
             focused_scroll_read: false,
             focused_at_bottom: false,
             error: None,
+            app_start_error_code: None,
             pending: HashMap::new(),
             ack_owners: AckOwners::new(),
             incoming_fingerprints: HashMap::new(),
@@ -2115,6 +2121,7 @@ impl MeshSession {
             unread_reactions: self.unread_reactions.clone(),
             focused: self.focused.clone(),
             error: self.error.clone(),
+            app_start_error_code: self.app_start_error_code,
             logins: self.logins.clone(),
             consoles: self.consoles.clone(),
             own_console: self.own_console.clone(),
@@ -2293,6 +2300,7 @@ impl MeshSession {
         self.active_resync = None;
         self.resync_progress = None;
         self.error = None;
+        self.app_start_error_code = None;
         self.status = SessionStatus::Connecting;
 
         let mut client = MeshCoreClient::new(now_ms, ClientConfig::default());
@@ -2432,6 +2440,7 @@ impl MeshSession {
             }
         }
         self.status = SessionStatus::Disconnected;
+        self.app_start_error_code = None;
         if reason.is_some() {
             self.error = reason;
         }
@@ -2532,6 +2541,7 @@ impl MeshSession {
         self.pending_reactions.clear();
         self.focused = None;
         self.error = None;
+        self.app_start_error_code = None;
         self.routing_engine = RoutingEngine::new();
         out.push(SessionEffect::RoutingChanged);
         out.push(SessionEffect::MetaChanged);
@@ -9433,6 +9443,10 @@ impl MeshSession {
             }
             PendingOp::AppStart => {
                 self.status = SessionStatus::Disconnected;
+                self.app_start_error_code = match error {
+                    ClientError::MeshCore { code, .. } => Some(code),
+                    _ => None,
+                };
                 self.error = Some(msg);
                 (true, false)
             }

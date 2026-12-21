@@ -186,6 +186,26 @@ fn handshake_with_info(
 }
 
 #[test]
+fn app_start_rejection_is_typed_and_scoped_to_one_connection() {
+    let mut session = MeshSession::new("Ommesh");
+    let now = 1_730_000_500_000;
+    let effects = session.connect(now);
+    ack_writes(&mut session, &effects, now);
+    session.on_frame(&[RESP_ERR, ERR_UNSUPPORTED_CMD], now + 1);
+    assert_eq!(session.status(), SessionStatus::Disconnected);
+    let meta = serde_json::to_value(session.meta_snapshot()).unwrap();
+    assert_eq!(meta["appStartErrorCode"], ERR_UNSUPPORTED_CMD);
+    assert_eq!(meta["error"], "appStart: unsupported command");
+    let effects = session.connect(now + 2);
+    ack_writes(&mut session, &effects, now + 2);
+    let fresh = serde_json::to_value(session.meta_snapshot()).unwrap();
+    assert!(fresh.get("appStartErrorCode").is_none());
+    session.on_frame(&[RESP_ERR, 4], now + 3);
+    let other = serde_json::to_value(session.meta_snapshot()).unwrap();
+    assert_eq!(other["appStartErrorCode"], 4);
+}
+
+#[test]
 fn handshake_becomes_ready_after_clock_sync_before_contacts_and_channels() {
     let mut session = MeshSession::new("Ommesh");
     let now = 1_730_000_500_000;

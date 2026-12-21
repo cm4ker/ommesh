@@ -131,6 +131,10 @@ object ReconnectPolicy {
     internal fun mayResumePermissionBlockedLink(isBle: Boolean, state: LinkReconnectState, granted: Boolean): Boolean =
         isBle && state.needsBluetoothPermission && granted
 
+    /** The protocol's ERR_UNSUPPORTED_CMD from APP_START, never a transport error string. */
+    fun handshakeFailure(tcp: Boolean, appStartErrorCode: Int?): RadioConnectFailure =
+        if (tcp && appStartErrorCode == 1) RadioConnectFailure.UNSUPPORTED_COMPANION else RadioConnectFailure.TRANSIENT
+
     fun shouldRetryInitialConnect(tryNo: Int, maxTries: Int, failure: RadioConnectFailure): Boolean =
         tryNo < maxTries && failure == RadioConnectFailure.TRANSIENT
 
@@ -143,7 +147,7 @@ object ReconnectPolicy {
         val btOff = failure == RadioConnectFailure.BLUETOOTH_OFF
         val needsPair = failure == RadioConnectFailure.PAIRING
         val needsPermission = failure == RadioConnectFailure.BLUETOOTH_PERMISSION
-        if (needsPair || needsPermission) {
+        if (needsPair || needsPermission || failure == RadioConnectFailure.UNSUPPORTED_COMPANION) {
             return LinkReconnectState(
                 dropped = true,
                 reconnecting = false,
@@ -1740,10 +1744,10 @@ class OmmeshController(
                 failure = failure
             )
             _linkState.value = nextLinkState
-            if (!nextLinkState.needsBluetoothPermission) {
+            if (!nextLinkState.needsBluetoothPermission && failure != RadioConnectFailure.UNSUPPORTED_COMPANION) {
                 syncRelayServiceNotification(reconnectingOverride = true)
             } else {
-                // A foreground permission action is needed; no background retry is running.
+                // This failure needs user action. No background retry is running.
                 stopRelayServiceIfStandalone()
             }
             if (delayMs != null) {
@@ -4005,6 +4009,7 @@ class OmmeshController(
             runCatching { stale?.close() }
             val target = wantedTarget
             if (target != null) {
+                val failure = ReconnectPolicy.handshakeFailure(target is ConnectTarget.Tcp, next.appStartErrorCode)
                 handleTransportClosedOnWorker(
                     attemptId = connectAttemptSeq.get(),
                     target = target,
@@ -4012,7 +4017,10 @@ class OmmeshController(
                     maxTries = currentMaxTries,
                     dropped = currentAttemptDropped,
                     reachedReadyThisAttempt = currentAttemptReachedReady,
-                    reason = next.error
+                    reason = if (failure == RadioConnectFailure.UNSUPPORTED_COMPANION) {
+                        OmmeshI18n.t("connect.error.unsupportedCompanion")
+                    } else next.error,
+                    failure = failure
                 )
                 return
             }

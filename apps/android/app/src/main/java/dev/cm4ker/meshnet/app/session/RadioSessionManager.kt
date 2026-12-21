@@ -6,11 +6,8 @@ import android.os.Looper
 import androidx.compose.runtime.Immutable
 import dev.cm4ker.meshnet.app.model.ConnectStage
 import dev.cm4ker.meshnet.app.model.DomainHelpers
-import dev.cm4ker.meshnet.app.model.PeerDataDelivery
-import dev.cm4ker.meshnet.app.model.PeerDataPacket
 import dev.cm4ker.meshnet.app.model.PeerDataSendOptions
 import dev.cm4ker.meshnet.app.model.PeerDataSendOutcome
-import dev.cm4ker.meshnet.app.model.SessionSnapshot
 import dev.cm4ker.meshnet.app.model.SessionStatus
 import dev.cm4ker.meshnet.app.radio.BleDeviceInfo
 import dev.cm4ker.meshnet.app.radio.BleScanner
@@ -21,11 +18,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -59,17 +53,6 @@ data class RadioSlotSummary(
 data class MultiRadioToast(
     val seq: Int,
     val text: String
-)
-
-data class ScopedPeerDataPacket(
-    val radioKey: String,
-    val packet: PeerDataPacket,
-    val snapshot: SessionSnapshot
-)
-
-data class ScopedPeerDataDelivery(
-    val radioKey: String,
-    val delivery: PeerDataDelivery
 )
 
 /**
@@ -162,11 +145,9 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
-    private val _scopedPeerPackets = MutableSharedFlow<ScopedPeerDataPacket>(extraBufferCapacity = 64)
-    val scopedPeerPackets: SharedFlow<ScopedPeerDataPacket> = _scopedPeerPackets.asSharedFlow()
-
-    private val _scopedPeerDeliveries = MutableSharedFlow<ScopedPeerDataDelivery>(extraBufferCapacity = 64)
-    val scopedPeerDeliveries: SharedFlow<ScopedPeerDataDelivery> = _scopedPeerDeliveries.asSharedFlow()
+    private val peerInbox = ScopedPeerInbox()
+    val scopedPeerPackets = peerInbox.packets
+    val scopedPeerDeliveries = peerInbox.deliveries
 
     private val primarySlot: OmmeshController = OmmeshController(
         appContext = appContext,
@@ -221,22 +202,15 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
         )
         jobs.add(
             scope.launch {
-                slot.peerDataPackets.collect { pkt ->
-                    val snap = slot.snapshot.value
-                    val rk = snap.selfInfo?.publicKey?.lowercase(Locale.ROOT).orEmpty()
-                    if (rk.isNotEmpty()) {
-                        _scopedPeerPackets.tryEmit(ScopedPeerDataPacket(rk, pkt, snap))
-                    }
+                slot.peerDataPackets.collect { packet ->
+                    peerInbox.packet(packet, slot.snapshot.value)
                 }
             }
         )
         jobs.add(
             scope.launch {
-                slot.peerDataDeliveries.collect { del ->
-                    val rk = slot.snapshot.value.selfInfo?.publicKey?.lowercase(Locale.ROOT).orEmpty()
-                    if (rk.isNotEmpty()) {
-                        _scopedPeerDeliveries.tryEmit(ScopedPeerDataDelivery(rk, del))
-                    }
+                slot.peerDataDeliveries.collect { delivery ->
+                    peerInbox.delivery(delivery)
                 }
             }
         )

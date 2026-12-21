@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECK_BEFORE_ASK_MS, CHECK_EVERY_MS, CHECK_MOVE_M, FIX_AGE_MS, MOVE_M, PING_EVERY_MS, bestReply, checkDue, checkTurn, lastAsk, metresToGo, onMap, pointTone, pointsToAdd, repeaterRows, surveyStats, surveyStep, toneFor, type Survey, type SurveyPoint } from "./surveyData.js";
+import { CHECK_BEFORE_ASK_MS, CHECK_EVERY_MS, CHECK_MOVE_M, FIX_AGE_MS, MOVE_M, PING_EVERY_MS, bestReply, checkDue, checkTurn, lastAsk, metresToGo, onMap, pointTone, pointsToAdd, repeaterRows, surveyDevice, surveyStats, surveyStep, toneFor, type Survey, type SurveyPoint } from "./surveyData.js";
 
 const reply = (key: string, us: number, them: number) => ({ key, us, them, rssi: -90 });
 const point = (at: number, lat: number, lon: number, replies = [reply("aa", 2, 3)]): SurveyPoint => ({ at, lat, lon, accuracy: 5, replies });
@@ -107,4 +107,22 @@ test("a survey is on a map once it has been sent to one", () => {
   assert.equal(onMap(survey), false);
   assert.equal(onMap({ ...survey, sent: {} }), false);
   assert.equal(onMap({ ...survey, sent: { meshcoretel: { at: 5, points: 3 } } }), true);
+});
+
+test("a phone survey is bound to the selected BLE radio, independent of slot order", () => {
+  const a = { radioKey: "a", linkKind: "ble" as const, deviceId: "first" };
+  const b = { radioKey: "b", linkKind: "ble" as const, deviceId: "second" };
+  const carries = (id: string) => id === "second";
+  assert.equal(surveyDevice("b", [a, b], carries), "second");
+  assert.equal(surveyDevice("b", [b, a], carries), "second");
+  assert.equal(surveyDevice("a", [a, b], carries), undefined);
+  assert.equal(surveyDevice("b", [a], carries), undefined);
+});
+
+test("a different radio on the phone cannot take over a USB or Wi-Fi survey", () => {
+  for (const linkKind of ["serial", "tcp", null] as const) {
+    const slots = [{ radioKey: "a", linkKind, deviceId: "phone" }, { radioKey: "b", linkKind: "ble" as const, deviceId: "phone" }];
+    assert.equal(surveyDevice("a", slots, () => true), undefined);
+  }
+  assert.equal(surveyDevice("a", [{ radioKey: "a", linkKind: "ble", deviceId: null }], () => true), undefined);
 });

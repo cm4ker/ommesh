@@ -123,7 +123,8 @@ final class MeshRelay: NSObject {
     // MARK: slot resolution & per-radio inboxes
 
     private func resolveSlot(_ id: UUID?) -> RadioSlot? {
-        if let id, let slot = slots[id] { return slot }
+        // An explicit id can outlive its link. Only legacy calls omit the id.
+        if let id { return slots[id] }
         if let first = slotOrder.first, let slot = slots[first] { return slot }
         return nil
     }
@@ -308,6 +309,7 @@ final class MeshRelay: NSObject {
     /// Shares the specified (or primary) radio with a computer, or stops sharing it.
     func share(_ on: Bool, radio id: UUID? = nil) {
         guard let target = resolveSlot(id) else {
+            guard id == nil else { return }
             sharedSlotId = nil
             unpublish()
             changed(for: id)
@@ -333,6 +335,8 @@ final class MeshRelay: NSObject {
     /// Lets go of one radio (when `id` is given) or all radios (when `id` is nil).
     func stop(radio id: UUID? = nil) {
         if let id {
+            // Finish while the survey's own core is still available.
+            if surveySlotId == id { _ = surveyStop(radio: id, keepPoints: true) }
             guard let slot = slots.removeValue(forKey: id) else {
                 changed(for: id, linkedOverride: false)
                 return
@@ -341,9 +345,6 @@ final class MeshRelay: NSObject {
             if sharedSlotId == id {
                 sharedSlotId = nil
                 unpublish()
-            }
-            if surveySlotId == id {
-                _ = surveyStop(radio: id)
             }
             if slot.attached {
                 slot.attached = false
@@ -357,7 +358,7 @@ final class MeshRelay: NSObject {
         let ids = slotOrder
         sharedSlotId = nil
         unpublish()
-        if let sId = surveySlotId { _ = surveyStop(radio: sId) }
+        if let sId = surveySlotId { _ = surveyStop(radio: sId, keepPoints: true) }
         for slotId in ids {
             guard let slot = slots.removeValue(forKey: slotId) else { continue }
             if slot.attached {
@@ -435,7 +436,8 @@ final class MeshRelay: NSObject {
     /// The page's notice settings, sounds included, and names, as the JSON the core reads
     /// (`WatchConfig`); kept per radio, for a start without the page.
     func configure(json: String, radio id: UUID? = nil) {
-        if let id, let slot = slots[id] {
+        if let id {
+            guard let slot = slots[id] else { return }
             UserDefaults.standard.set(json, forKey: slot.watchKey)
             run(slot.core.configure(json: json), for: slot)
             return
@@ -449,7 +451,8 @@ final class MeshRelay: NSObject {
 
     /// The page announced this tag itself.
     func announced(_ tag: String, radio id: UUID? = nil) {
-        if let id, let slot = slots[id] {
+        if let id {
+            guard let slot = slots[id] else { return }
             run(slot.core.announced(tag: tag), for: slot)
             return
         }
@@ -469,7 +472,7 @@ final class MeshRelay: NSObject {
     func surveyStart(json: String, radio id: UUID? = nil) -> String? {
         guard let slot = resolveSlot(id) else { return nil }
         if let prevId = surveySlotId, prevId != slot.id {
-            _ = surveyStop(radio: prevId)
+            _ = surveyStop(radio: prevId, keepPoints: true)
         }
         UserDefaults.standard.removeObject(forKey: slot.surveyKey)
         UserDefaults.standard.removeObject(forKey: MeshRelay.legacySurveyKey)
@@ -483,9 +486,10 @@ final class MeshRelay: NSObject {
     }
 
     /// Ends the survey. Returns it as it ended, or the one the app stopped under, which is then kept no more.
-    func surveyStop(radio id: UUID? = nil) -> String? {
+    func surveyStop(radio id: UUID? = nil, keepPoints: Bool = false) -> String? {
         let targetId = id ?? surveySlotId
-        let slot = targetId.flatMap { slots[$0] } ?? resolveSlot(nil)
+        let slot = resolveSlot(targetId)
+        if targetId != nil && slot == nil { return nil }
         let last = survey(radio: targetId)
         if surveySlotId == nil || surveySlotId == targetId {
             surveySlotId = nil
@@ -494,7 +498,11 @@ final class MeshRelay: NSObject {
         }
         if let slot {
             run(slot.core.surveyStop(), for: slot)
-            UserDefaults.standard.removeObject(forKey: slot.surveyKey)
+            if keepPoints, let last {
+                UserDefaults.standard.set(last, forKey: slot.surveyKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: slot.surveyKey)
+            }
         }
         UserDefaults.standard.removeObject(forKey: MeshRelay.legacySurveyKey)
         return last
@@ -507,7 +515,11 @@ final class MeshRelay: NSObject {
                 ?? UserDefaults.standard.string(forKey: slot.surveyKey)
                 ?? UserDefaults.standard.string(forKey: MeshRelay.legacySurveyKey)
         }
-        return UserDefaults.standard.string(forKey: MeshRelay.legacySurveyKey)
+        return id == nil ? UserDefaults.standard.string(forKey: MeshRelay.legacySurveyKey) : nil
+    }
+
+    func surveyRunning(radio id: UUID?) -> Bool {
+        isSurveying && (id == nil || surveySlotId == id)
     }
 
     /// The page hears how the survey moved on, the locked screen shows it, and a new point is kept for a page that comes later.
@@ -878,29 +890,36 @@ final class MeshRelayPlugin: CAPPlugin, CAPBridgedPlugin {
         call.getString("deviceId").flatMap { UUID(uuidString: $0) }
     }
 
+    // Missing means the old single-radio API. An invalid id must never select the first radio.
+    private static func withDevice(_ call: CAPPluginCall, _ action: @escaping (UUID?) -> Void) {
+        let id = deviceId(call)
+        if call.getString("deviceId") != nil && id == nil {
+            call.reject("invalid radio deviceId")
+            return
+        }
+        DispatchQueue.main.async { action(id) }
+    }
+
     @objc func surveyStart(_ call: CAPPluginCall) {
         guard let json = call.getString("json") else {
             call.reject("surveyStart needs json")
             return
         }
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             let now = MeshRelay.shared.surveyStart(json: json, radio: id)
-            call.resolve(MeshRelayPlugin.answer(now, running: MeshRelay.shared.isSurveying))
+            call.resolve(MeshRelayPlugin.answer(now, running: MeshRelay.shared.surveyRunning(radio: id)))
         }
     }
 
     @objc func surveyStop(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
-            call.resolve(MeshRelayPlugin.answer(MeshRelay.shared.surveyStop(radio: id), running: MeshRelay.shared.isSurveying))
+        MeshRelayPlugin.withDevice(call) { id in
+            call.resolve(MeshRelayPlugin.answer(MeshRelay.shared.surveyStop(radio: id), running: MeshRelay.shared.surveyRunning(radio: id)))
         }
     }
 
     @objc func survey(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
-            call.resolve(MeshRelayPlugin.answer(MeshRelay.shared.survey(radio: id), running: MeshRelay.shared.isSurveying))
+        MeshRelayPlugin.withDevice(call) { id in
+            call.resolve(MeshRelayPlugin.answer(MeshRelay.shared.survey(radio: id), running: MeshRelay.shared.surveyRunning(radio: id)))
         }
     }
 
@@ -919,39 +938,34 @@ final class MeshRelayPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func share(_ call: CAPPluginCall) {
         let on = call.getBool("on") ?? false
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.share(on, radio: id)
             call.resolve(MeshRelay.shared.state(for: id))
         }
     }
 
     @objc func stop(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.stop(radio: id)
             call.resolve(MeshRelay.shared.state(for: id))
         }
     }
 
     @objc func state(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             call.resolve(MeshRelay.shared.state(for: id))
         }
     }
 
     @objc func attach(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.attachPage(radio: id)
             call.resolve()
         }
     }
 
     @objc func detach(_ call: CAPPluginCall) {
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.detachPage(radio: id)
             call.resolve()
         }
@@ -962,8 +976,7 @@ final class MeshRelayPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("send needs base64 data")
             return
         }
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.fromPage(data, radio: id) { call.resolve() }
         }
     }
@@ -973,8 +986,7 @@ final class MeshRelayPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("configure needs json")
             return
         }
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.configure(json: json, radio: id)
             call.resolve()
         }
@@ -982,8 +994,7 @@ final class MeshRelayPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func announced(_ call: CAPPluginCall) {
         let tag = call.getString("tag") ?? ""
-        let id = MeshRelayPlugin.deviceId(call)
-        DispatchQueue.main.async {
+        MeshRelayPlugin.withDevice(call) { id in
             MeshRelay.shared.announced(tag, radio: id)
             call.resolve()
         }

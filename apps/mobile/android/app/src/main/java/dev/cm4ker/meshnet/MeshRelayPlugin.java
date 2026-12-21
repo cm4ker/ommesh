@@ -212,6 +212,12 @@ public class MeshRelayPlugin extends Plugin {
         return result;
     }
 
+    // A queued page callback may belong to a radio which the page has already left.
+    private boolean ownsSurveyLink(PluginCall call) {
+        String id = call.getString("deviceId");
+        return id == null || id.equalsIgnoreCase(relay().radioAddress());
+    }
+
     @PluginMethod
     public void surveyStart(PluginCall call) {
         String json = call.getString("json");
@@ -220,6 +226,10 @@ public class MeshRelayPlugin extends Plugin {
             return;
         }
         getActivity().runOnUiThread(() -> {
+            if (!ownsSurveyLink(call)) {
+                call.resolve(answer(null, false));
+                return;
+            }
             String now = relay().surveyStart(json);
             call.resolve(answer(now, relay().isSurveying()));
         });
@@ -227,12 +237,14 @@ public class MeshRelayPlugin extends Plugin {
 
     @PluginMethod
     public void surveyStop(PluginCall call) {
-        getActivity().runOnUiThread(() -> call.resolve(answer(relay().surveyStop(), false)));
+        getActivity().runOnUiThread(() -> call.resolve(answer(ownsSurveyLink(call) ? relay().surveyStop() : null, false)));
     }
 
     @PluginMethod
     public void survey(PluginCall call) {
-        getActivity().runOnUiThread(() -> call.resolve(answer(relay().survey(), relay().isSurveying())));
+        getActivity().runOnUiThread(() -> call.resolve(ownsSurveyLink(call)
+            ? answer(relay().survey(), relay().isSurveying())
+            : answer(null, false)));
     }
 
     /** Why the app or its page stopped lately ({@link AppExits}), for Settings › About. */

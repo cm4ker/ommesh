@@ -415,6 +415,7 @@ final class MeshRelay {
     void start(String address, String name, boolean share) {
         remakes = 0;
         if (!address.equals(radioAddress)) {
+            if (surveying) endSurvey(true);
             releaseRadio();
             radioAddress = address;
         }
@@ -448,6 +449,7 @@ final class MeshRelay {
     /** Lets go of the radio: no link, no sharing, and the app is free to stop in the background. */
     void stop() {
         radioAddress = null;
+        if (surveying) endSurvey(true);
         sharing = false;
         unpublish();
         dropComputer();
@@ -515,6 +517,7 @@ final class MeshRelay {
      * survey as it stands; null if it did not start.
      */
     String surveyStart(String json) {
+        if (!isOn()) return null;
         prefs().edit().remove(SURVEY_KEY).apply();
         surveyKept = 0;
         run(core.surveyStart(json, System.currentTimeMillis()));
@@ -530,13 +533,19 @@ final class MeshRelay {
 
     /** Ends the survey. Returns it as it ended, or the one the app stopped under, which is then kept no more. */
     String surveyStop() {
+        return endSurvey(false);
+    }
+
+    // A disconnected page cannot collect the last points. Leave them for the next attach.
+    private String endSurvey(boolean keepPoints) {
         String last = survey();
         boolean was = surveying;
         surveying = false;
         leavePhone();
         run(core.surveyStop());
-        prefs().edit().remove(SURVEY_KEY).apply();
-        if (was && isOn()) MeshRelayService.start(context, state());
+        if (keepPoints && last != null) prefs().edit().putString(SURVEY_KEY, last).apply();
+        else prefs().edit().remove(SURVEY_KEY).apply();
+        if (!keepPoints && was && isOn()) MeshRelayService.start(context, state());
         return last;
     }
 

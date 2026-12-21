@@ -25,10 +25,11 @@ import { hasPosition } from "./geo.js";
 import { askWhoHears, asksLeft, hearsListening, LISTEN_MS, noteAsk, recentAsks } from "./hears.js";
 import { noteHeardUs } from "./links.js";
 import { getPhoneState, holdPhone, locateOnce, locateText, LocateError } from "./phonePosition.js";
+import { getRadiosSnapshot } from "./radios.js";
 import { coreSurvey, coreSurveyStart, coreSurveyStop, onCoreSurvey, relayCarries, type CoreSurveyAnswer } from "./relay.js";
 import { session, storage } from "./session.js";
 import { readSetting, writeSetting } from "./storage.js";
-import { CHECK_EVERY_MS, CHECK_RETRY_MS, checkDue, checkTurn, pointsToAdd, surveyStep, type Survey, type SurveyPoint } from "./surveyData.js";
+import { CHECK_EVERY_MS, CHECK_RETRY_MS, checkDue, checkTurn, pointsToAdd, surveyDevice, surveyStep, type Survey, type SurveyPoint } from "./surveyData.js";
 import { toast } from "./toast.js";
 
 export type SurveyPhase = "gps" | "listening" | "wait" | "still" | "offline";
@@ -41,6 +42,8 @@ export interface SurveyRun {
   paused: { ms: number; until: number } | null;
   /** The phone's radio core runs it, so it goes on with the phone locked or the app out of sight. */
   unattended: boolean;
+  /** Captured at handoff so stop and recovery still address the same phone link after a switch. */
+  deviceId: string | undefined;
 }
 
 export interface SurveysState {
@@ -101,6 +104,7 @@ let loading: { radio: string; done: Promise<void> } | null = null;
 /** Reads the radio's surveys once, however many ask at the same time. */
 function loadSurveys(radio: string): Promise<void> {
   if (state.radio === radio && state.list) return Promise.resolve();
+  if (state.run && state.radio !== radio) stopSurvey();
   if (loading?.radio === radio) return loading.done;
   const done = readSurveys(radio).finally(() => {
     if (loading?.done === done) loading = null;
@@ -121,7 +125,9 @@ async function readSurveys(radio: string): Promise<void> {
   list = list.filter((s) => s.id !== running?.id);
   // A page made anew finds what the phone's radio core has: a survey it went on with,
   // or the points it kept of one the app stopped under.
-  const answer = running ? null : await coreSurvey().catch(() => null);
+  const deviceId = surveyDevice(radio, getRadiosSnapshot().slots, relayCarries);
+  const answer = running || !deviceId ? null : await coreSurvey(deviceId).catch(() => null);
+  if (session.getState().self?.key !== radio) return;
   const core = readCore(answer?.json);
   const here = core?.radio === radio;
   let taken: CoreSurvey | null = null;
@@ -135,14 +141,13 @@ async function readSurveys(radio: string): Promise<void> {
     list = list.filter((s) => s.id !== core.id);
     if (next.points.length > 0 || taken) list = [next, ...list].sort((a, b) => b.startedAt - a.startedAt);
   }
-  // With its points here, the core's copy is no more use, and one it runs for another radio is
-  // nobody's. One only kept for another radio waits for that radio.
-  if (answer && core && !taken && (here || answer.running)) void coreSurveyStop().catch(() => undefined);
+  // Only consume the snapshot we actually imported. Another radio may still need its own.
+  if (answer && core && here && !taken && deviceId) void coreSurveyStop(deviceId).catch(() => undefined);
   // One the app was closed during has ended where its last point is.
   list = list.map((s) => (s.endedAt === null && s.id !== taken?.id ? { ...s, endedAt: s.points.at(-1)?.at ?? s.startedAt } : s));
   set({ radio, list: running && running.radio === radio ? [running, ...list] : list });
   if (added) persist();
-  if (taken) takeUp(taken);
+  if (taken && deviceId) takeUp(taken, deviceId);
 }
 
 let saving = Promise.resolve();
@@ -234,12 +239,14 @@ export async function startSurvey(): Promise<string | null> {
     return null;
   }
   await loadSurveys(radio);
+  if (session.getState().self?.key !== radio || state.radio !== radio) return null;
   // A page made anew finds the one the radio core runs while it reads the list, and has taken it up.
   const taken = getSurveys().run;
   if (taken) return taken.id;
   const now = Date.now();
   const survey: Survey = { id: now.toString(36), radio, startedAt: now, endedAt: null, points: [], nodes: {} };
-  set({ list: [survey, ...(state.list ?? [])], run: { id: survey.id, phase: "gps", lastPingAt: null, paused: null, unattended: relayCarries() } });
+  const deviceId = surveyDevice(radio, getRadiosSnapshot().slots, relayCarries);
+  set({ list: [survey, ...(state.list ?? [])], run: { id: survey.id, phase: "gps", lastPingAt: null, paused: null, unattended: !!deviceId, deviceId } });
   watchRun();
   void follow(survey);
   return survey.id;
@@ -265,7 +272,10 @@ async function follow(survey: Survey): Promise<void> {
   if (state.run?.id !== id) return;
   releasePhone = holdPhone(true);
   // A core that will not take it leaves it to the page, as anywhere else.
-  if (state.run.unattended && !(await handToCore(survey))) setRun({ unattended: false });
+  const deviceId = state.run.deviceId;
+  if (deviceId && !(await handToCore(survey, deviceId)) && state.run?.id === id) {
+    setRun({ unattended: false, deviceId: undefined });
+  }
   tick();
 }
 
@@ -276,7 +286,7 @@ function tick(): void {
   const now = Date.now();
   const s = session.getState();
   // Another radio connected: this one's survey is over.
-  if (s.self && s.self.key !== survey.radio) {
+  if ((s.self && s.self.key !== survey.radio) || (run.deviceId && !relayCarries(run.deviceId))) {
     stopSurvey();
     return;
   }
@@ -402,7 +412,7 @@ function ofContacts(point: SurveyPoint): SurveyPoint {
 function applyCore(core: CoreSurvey): void {
   const run = state.run;
   const survey = runningSurvey();
-  if (!run?.unattended || !survey || core.id !== run.id) return;
+  if (!run?.unattended || !survey || core.id !== run.id || core.radio !== survey.radio) return;
   const fresh = pointsToAdd(survey.points.length, core.count, core.points);
   // A step was missed: the whole of it is read.
   if (fresh === null) return void readFromCore();
@@ -422,56 +432,66 @@ function applyCore(core: CoreSurvey): void {
 
 /** The whole survey from the core: after the page was away, or when a step of it was missed. */
 async function readFromCore(): Promise<void> {
-  const answer = await coreSurvey().catch(() => null);
+  const deviceId = state.run?.deviceId;
+  if (!deviceId) return;
+  const answer = await coreSurvey(deviceId).catch(() => null);
   const core = readCore(answer?.json);
   if (answer?.running && core) applyCore(core);
 }
 
 let unhear: (() => void) | null = null;
 
-async function hearCore(): Promise<void> {
+async function hearCore(id: string): Promise<void> {
   const stop = await onCoreSurvey((json) => {
     const core = readCore(json);
     if (core) applyCore(core);
   });
+  if (state.run?.id !== id) {
+    stop();
+    return;
+  }
   unhear?.();
   unhear = stop;
 }
 
 /** Hands the survey to the phone's radio core to run; false when it would not take it. */
-async function handToCore(survey: Survey): Promise<boolean> {
+async function handToCore(survey: Survey, deviceId: string): Promise<boolean> {
   try {
-    await hearCore();
+    await hearCore(survey.id);
+    if (state.run?.id !== survey.id) return false;
+    if (!relayCarries(deviceId)) throw new Error("the survey radio disconnected");
     // `hash` is how many bytes of a repeater's key a check names it by, as the radio sizes its routes.
     const hash = (session.getState().device?.pathHashMode ?? 0) + 1;
-    const answer = await coreSurveyStart(JSON.stringify({ id: survey.id, radio: survey.radio, startedAt: survey.startedAt, asks: recentAsks(), hash }));
+    const answer = await coreSurveyStart(JSON.stringify({ id: survey.id, radio: survey.radio, startedAt: survey.startedAt, asks: recentAsks(), hash }), deviceId);
     const core = readCore(answer.json);
-    if (!answer.running || !core) throw new Error("the radio core started no survey");
+    if (!answer.running || core?.id !== survey.id || core.radio !== survey.radio) throw new Error("the radio core started no survey");
     // Stopped while the core was taking it.
-    if (state.run?.id !== survey.id) void coreSurveyStop().catch(() => undefined);
-    else applyCore(core);
+    if (state.run?.id === survey.id) applyCore(core);
+    else if (state.run?.deviceId !== deviceId) void coreSurveyStop(deviceId).catch(() => undefined);
     return true;
   } catch (error) {
     console.warn("The radio core did not take the survey; it runs while the app is open", error);
-    unhear?.();
-    unhear = null;
+    if (state.run?.id === survey.id) {
+      unhear?.();
+      unhear = null;
+    }
     return false;
   }
 }
 
 /** A survey the radio core went on with while the page was gone (a phone lets a page out of sight go when memory is short), taken up where it is. */
-function takeUp(core: CoreSurvey): void {
-  set({ run: { id: core.id, phase: core.phase, lastPingAt: core.lastPingAt, paused: null, unattended: true } });
+function takeUp(core: CoreSurvey, deviceId: string): void {
+  set({ run: { id: core.id, phase: core.phase, lastPingAt: core.lastPingAt, paused: null, unattended: true, deviceId } });
   watchRun();
   releasePhone = holdPhone(true);
-  void hearCore().then(() => (state.run?.id === core.id ? readFromCore() : undefined), () => undefined);
+  void hearCore(core.id).then(() => (state.run?.id === core.id ? readFromCore() : undefined), () => undefined);
 }
 
 /** The points the core kept that the page had not heard of when the survey was stopped. */
 function addLate(answer: CoreSurveyAnswer): void {
   const core = readCore(answer.json);
   const survey = core && surveyById(core.id);
-  if (!core || !survey || state.run?.id === core.id) return;
+  if (!core || !survey || core.radio !== survey.radio || state.run?.id === core.id) return;
   const fresh = pointsToAdd(survey.points.length, core.count, core.points);
   if (!fresh?.length) return;
   replaceSurvey(withPoints(survey, fresh.map(ofContacts)));
@@ -492,7 +512,7 @@ export function stopSurvey(): string | null {
   if (run.unattended) {
     unhear?.();
     unhear = null;
-    void coreSurveyStop().then(addLate, () => undefined);
+    if (run.deviceId) void coreSurveyStop(run.deviceId).then(addLate, () => undefined);
   }
   const survey = surveyById(run.id);
   set({ run: null });

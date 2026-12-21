@@ -8,6 +8,17 @@
 
 import { distanceKm } from "./geo.js";
 import { quality } from "./los.js";
+import type { RadioSlotSummary } from "./radios.js";
+
+/** Only this radio's own BLE link can run a survey on the phone while the page sleeps. */
+export function surveyDevice(
+  radio: string,
+  slots: readonly Pick<RadioSlotSummary, "radioKey" | "linkKind" | "deviceId">[],
+  carries: (id: string) => boolean,
+): string | undefined {
+  const id = slots.find((s) => s.radioKey === radio && s.linkKind === "ble")?.deviceId;
+  return id && carries(id) ? id : undefined;
+}
 
 /** One repeater's answer at a point: how it heard us and how we heard it, dB, and the signal's strength, dBm; a check's answer carries no strength. */
 export interface SurveyReply {

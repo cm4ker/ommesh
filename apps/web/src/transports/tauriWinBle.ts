@@ -12,6 +12,8 @@ import { NeedsPairingError, type Connector, type FoundDevice } from "./types.js"
 import { knownList } from "./known.js";
 import { t } from "../i18n/index.js";
 
+interface Closed { link: number; reason: string }
+
 interface Found {
   address: string;
   name: string;
@@ -38,10 +40,14 @@ export class TauriWinBleTransport extends BaseTransport {
     super();
   }
 
-  async watch(): Promise<void> {
-    this.unlisten = await listen<string>("winble:closed", (event) => {
-      this.emitClose(new Error(event.payload || "Bluetooth device disconnected"));
-    });
+  watch(unlisten: UnlistenFn): void {
+    this.unlisten = unlisten;
+  }
+
+  dropped(event: Closed): void {
+    if (event.link !== this.link || this.isClosed) return;
+    this.emitClose(new Error(event.reason || "Bluetooth device disconnected"));
+    void this.shutdown();
   }
 
   receive(data: number[]): void {
@@ -58,12 +64,12 @@ export class TauriWinBleTransport extends BaseTransport {
    * computer again.
    */
   async send(frame: Uint8Array): Promise<void> {
+    if (this.isClosed) throw new Error("Bluetooth device disconnected");
     try {
-      await this.call("winble_send", { data: Array.from(frame) });
+      await this.call("winble_send", { link: this.link, data: Array.from(frame) });
     } catch (error) {
       const reason = new Error(String(error));
-      void this.shutdown();
-      this.emitClose(reason);
+      this.dropped({ link: this.link, reason: reason.message });
       throw reason;
     }
   }
@@ -113,30 +119,40 @@ export const tauriWinBleConnector: Connector = {
 
   identify: (id, radioKey) => known.identify(id, radioKey),
 
-  async connect(device) {
+  async connect(device, options) {
     if (!device) throw new Error(t("connect.error.pickRadio"));
     let transport: TauriWinBleTransport | null = null;
     const channel = new Channel<number[]>();
     channel.onmessage = (data) => transport?.receive(data);
     const open = () => invoke<{ name: string; link: number }>("winble_connect", { address: device.id, onFrame: channel });
+    // A close can race the IPC result. Subscribe first and only replay the
+    // event for the link we were actually given.
+    const early = new Map<number, Closed>();
+    const unlisten = await listen<Closed>("winble:closed", ({ payload }) => {
+      if (transport) transport.dropped(payload);
+      else early.set(payload.link, payload);
+    });
     let name: string;
     let link: number;
     try {
       try {
+        if (options?.signal?.aborted) throw new Error("connection cancelled");
         ({ name, link } = await open());
       } catch (error) {
-        if (!/NEEDS_PAIRING/.test(String(error))) throw error;
+        if (options?.signal?.aborted || !/NEEDS_PAIRING/.test(String(error))) throw error;
         // Start Windows pairing before asking for the PIN: radios with a
         // dynamic per-pairing passkey only generate and display the PIN once
         // SMP pairing begins. A phone sharing its radio completes without
         // asking for a PIN (`status: "paired"`), so we reconnect right away.
         const started = await invoke<PairStart>("winble_begin_pair", { address: device.id });
+        if (options?.signal?.aborted) throw error;
         if (started.status === "pin") {
           throw new NeedsPairingError(t("connect.error.notPaired", { name: device.name }));
         }
         ({ name, link } = await open());
       }
     } catch (error) {
+      unlisten();
       if (error instanceof NeedsPairingError) throw error;
       const text = String(error);
       if (/NEEDS_PAIRING/.test(text)) {
@@ -145,7 +161,17 @@ export const tauriWinBleConnector: Connector = {
       throw new Error(text);
     }
     transport = new TauriWinBleTransport(name || device.name, link);
-    await transport.watch();
+    transport.watch(unlisten);
+    const closed = early.get(link);
+    early.clear();
+    if (closed) {
+      transport.dropped(closed);
+      throw new Error(closed.reason);
+    }
+    if (options?.signal?.aborted) {
+      await transport.close();
+      throw new Error("connection cancelled");
+    }
     known.remember({ ...device, name: name || device.name });
     return transport;
   },
@@ -155,10 +181,11 @@ export const tauriWinBleConnector: Connector = {
     return started.status === "pin";
   },
 
-  async pair(device, pin) {
+  async pair(device, pin, signal) {
     try {
       await invoke<string>("winble_submit_pin", { address: device.id, pin });
     } catch (error) {
+      if (signal?.aborted) throw error;
       // Re-open pairing right away so a radio with a random PIN displays a
       // fresh code on its screen before the user retries.
       await invoke<PairStart>("winble_begin_pair", { address: device.id }).catch(() => undefined);
@@ -166,7 +193,8 @@ export const tauriWinBleConnector: Connector = {
     }
   },
 
-  async cancelPair() {
-    await invoke("winble_cancel_pair").catch(() => undefined);
+  async cancelPair(device) {
+    if (!device) return;
+    await invoke("winble_cancel_pair", { address: device.id }).catch(() => undefined);
   },
 };

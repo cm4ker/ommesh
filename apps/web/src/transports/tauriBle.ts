@@ -1,7 +1,7 @@
 /**
  * BLE through the desktop shell's plugin (`tauri-plugin-blec`, btleplug
  * underneath): the shell scans and lists, the client picks. One connection at
- * a time is what the plugin offers, which is one more than this client needs.
+ * a time is what the plugin offers. Keep a second slot from replacing the first.
  */
 
 import { BaseTransport, BLE } from "@meshnet/meshcore";
@@ -17,7 +17,10 @@ async function blec(): Promise<Blec> {
   return plugin;
 }
 
+let owner: TauriBleTransport | null = null;
+
 class TauriBleTransport extends BaseTransport {
+  private closing: Promise<void> | null = null;
   readonly kind = "ble" as const;
 
   constructor(
@@ -28,6 +31,7 @@ class TauriBleTransport extends BaseTransport {
   }
 
   async send(frame: Uint8Array): Promise<void> {
+    if (this.isClosed || owner !== this || this.closing) throw new Error("Bluetooth device disconnected");
     // With response, on purpose. The firmware's UART characteristics demand an
     // encrypted, MITM-protected link (the PIN pairing); an unacknowledged
     // write to one over a link that is not yet encrypted is dropped by the
@@ -46,10 +50,17 @@ class TauriBleTransport extends BaseTransport {
   }
 
   onDropped(): void {
+    if (owner !== this || this.closing) return;
     this.emitClose(new Error("Bluetooth device disconnected"));
+    void this.shutdown();
   }
 
-  protected async shutdown(): Promise<void> {
+  protected shutdown(): Promise<void> {
+    return this.closing ??= Promise.resolve().then(() => this.release());
+  }
+
+  private async release(): Promise<void> {
+    if (owner !== this) return;
     try {
       await this.api.unsubscribe(BLE.tx, BLE.service);
     } catch {
@@ -59,6 +70,8 @@ class TauriBleTransport extends BaseTransport {
       await this.api.disconnect();
     } catch {
       // Already gone.
+    } finally {
+      if (owner === this) owner = null;
     }
   }
 }
@@ -186,33 +199,38 @@ export const tauriBleConnector: Connector = {
     return [];
   },
 
-  async connect(device) {
+  async connect(device, options) {
     if (!device) throw new Error(t("connect.error.pickRadio"));
-    const api = await blec();
-    // The plugin can only connect to a peripheral its adapter has seen; a
-    // short scan is what makes a remembered address reachable again.
-    await ensureSeen(api, device.id);
-    let transport: TauriBleTransport | null = null;
-    await api.connect(device.id, () => transport?.onDropped());
-    transport = new TauriBleTransport(api, device.name);
-    await api.subscribe(BLE.tx, BLE.service, (data) => transport?.receive(data));
-    return transport;
+    options?.signal?.throwIfAborted();
+    return openPluginRadio(await blec(), device, options?.signal);
   },
 };
 
-async function ensureSeen(api: Blec, address: string): Promise<void> {
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      api.stopScan().catch(() => undefined);
-      resolve();
-    };
-    api
-      .startScan((devices) => {
-        if (devices.some((d) => d.address === address)) finish();
-      }, 6000)
-      .then(finish, finish);
-  });
+/** The blec plugin takes no link id on writes. Reserve it before discovery
+ * and keep it through unsubscribe/disconnect, including a failed open. */
+export async function openPluginRadio(api: Blec, device: FoundDevice, signal?: AbortSignal): Promise<BaseTransport> {
+  signal?.throwIfAborted();
+  if (owner) throw new Error(t("connect.error.onePluginRadio"));
+  const transport = new TauriBleTransport(api, device.name);
+  owner = transport;
+  let opening = true;
+  let dropped = false;
+  try {
+    // blec resolves remembered addresses and scans for unknown ones itself.
+    // A separate startScan clears its device cache and can race that lookup.
+    await api.connect(device.id, () => {
+      if (opening) dropped = true;
+      else transport.onDropped();
+    });
+    if (dropped) throw new Error("Bluetooth device disconnected");
+    signal?.throwIfAborted();
+    await api.subscribe(BLE.tx, BLE.service, (data) => transport.receive(data));
+    if (dropped) throw new Error("Bluetooth device disconnected");
+    signal?.throwIfAborted();
+    opening = false;
+    return transport;
+  } catch (error) {
+    await transport.close();
+    throw error;
+  }
 }

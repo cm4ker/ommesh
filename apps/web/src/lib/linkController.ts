@@ -108,6 +108,13 @@ export class LinkController {
   private wantedLink: { connector: Connector; device: FoundDevice | null } | null = null;
   /** Bumped by every connect and disconnect: an attempt from before it is no longer wanted. */
   private generation = 0;
+  private pairing: AbortController | null = null;
+
+  private newAttempt(): AbortController {
+    this.pairing?.abort();
+    return this.pairing = new AbortController();
+  }
+
   private readonly stopSessionSub: () => void;
   private readonly stopRelayUp: (() => void) | null;
   private readonly onVisibility: (() => void) | null;
@@ -174,15 +181,17 @@ export class LinkController {
   }
 
   private async open(connector: Connector, device: FoundDevice | null, gen: number, options: ReachOptions): Promise<Transport | null> {
-    const opening = connector.connect(device, options);
+    const attempt = this.newAttempt();
+    const opening = connector.connect(device, { ...options, signal: attempt.signal });
     let transport: Transport;
     try {
       transport = await withTimeout(opening, device ? device.name : connector.title);
     } catch (error) {
+      attempt.abort();
       void opening.then((late) => late.close(), () => undefined);
       throw error;
     }
-    if (gen === this.generation) return transport;
+    if (gen === this.generation && !attempt.signal.aborted) return transport;
     await transport.close().catch(() => undefined);
     return null;
   }
@@ -198,7 +207,7 @@ export class LinkController {
     const previous = this.wantedLink;
     this.wantedLink = { connector, device };
     if (previous && (previous.connector !== connector || previous.device?.id !== device?.id)) {
-      void previous.connector.cancelPair?.().catch(() => undefined);
+      void previous.connector.cancelPair?.(previous.device).catch(() => undefined);
     }
     // A chooser cannot be reopened without a click, and a radio that wants a PIN will not stop wanting it.
     const tries = device && connector.mode !== "picker" ? CONNECT_TRIES : 1;
@@ -261,7 +270,15 @@ export class LinkController {
   async beginPairLink(): Promise<boolean> {
     const link = this.wantedLink;
     if (!link?.device || !link.connector.beginPair) return true;
-    const needsPin = await link.connector.beginPair(link.device);
+    const { signal } = this.newAttempt();
+    let needsPin: boolean;
+    try {
+      needsPin = await link.connector.beginPair(link.device);
+    } catch (error) {
+      if (signal.aborted) return false;
+      throw error;
+    }
+    if (signal.aborted || link !== this.wantedLink) return false;
     if (!needsPin) {
       void this.reach(link.connector, link.device, this.state.dropped).catch(() => undefined);
     }
@@ -269,22 +286,31 @@ export class LinkController {
   }
 
   async cancelPairLink(): Promise<void> {
-    await this.wantedLink?.connector.cancelPair?.().catch(() => undefined);
+    this.pairing?.abort();
+    await this.wantedLink?.connector.cancelPair?.(this.wantedLink.device).catch(() => undefined);
   }
 
   async pairLink(pin: string): Promise<void> {
     const link = this.wantedLink;
     if (!link?.device || !link.connector.pair) throw new Error(t("connect.error.nothingToPair"));
-    await link.connector.pair(link.device, pin);
+    const { signal } = this.newAttempt();
+    try {
+      await link.connector.pair(link.device, pin, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      throw error;
+    }
+    if (signal.aborted || link !== this.wantedLink) return;
     void this.reach(link.connector, link.device, this.state.dropped).catch(() => undefined);
   }
 
   async disconnect(): Promise<void> {
     this.cancelRetry();
     this.generation++;
+    this.pairing?.abort();
     const previous = this.wantedLink;
     this.wantedLink = null;
-    void previous?.connector.cancelPair?.().catch(() => undefined);
+    void previous?.connector.cancelPair?.(previous.device).catch(() => undefined);
     this.set({ phase: "idle", error: null, retrying: false, attempt: 0, target: null, dropped: false });
     await this.session.disconnect();
     this.callbacks.onDisconnected?.();
@@ -373,6 +399,7 @@ export class LinkController {
   dispose(): void {
     this.cancelRetry();
     this.generation++;
+    this.pairing?.abort();
     this.stopSessionSub();
     this.stopRelayUp?.();
     if (this.onVisibility && typeof document !== "undefined") {

@@ -106,6 +106,7 @@
   "tag.lowCharge": "{name}, charge is low: {percent}%",
   "tag.offline": "{name}, not connected",
   "group.title": { "one": "{count} node at one spot", "other": "{count} nodes at one spot" },
+  "error.onePluginRadio": "This Bluetooth plugin connects to one radio at a time. Disconnect it first or use USB or Wi-Fi.",
   "error.pickRadio": "pick a radio from the list",
   "error.pickPort": "pick a port from the list",
   "error.typeAddress": "type the radio's address",

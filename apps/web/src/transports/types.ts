@@ -69,14 +69,16 @@ export interface Connector {
    * the client do that itself. A `connect` that fails with `needsPairing`
    * set is the cue to ask for the PIN and call this.
    */
-  pair?(device: FoundDevice, pin: string): Promise<void>;
+  pair?(device: FoundDevice, pin: string, signal?: AbortSignal): Promise<void>;
   /** Aborts an in-progress interactive pairing started by `beginPair` or `connect`. */
-  cancelPair?(): Promise<void>;
+  cancelPair?(device: FoundDevice | null): Promise<void>;
   /** A cable's port: its settings and its log. */
   port?: PortAccess;
 }
 
 export interface ReachOptions {
+  /** A cancelled or superseded attempt must not start a later pairing prompt. */
+  signal?: AbortSignal;
   /**
    * The phone may put up its own prompt to turn Bluetooth on (Android does):
    * this search or connect was asked for by hand, or at launch. One started

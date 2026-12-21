@@ -75,9 +75,15 @@ const STALLED: &str = "Windows stopped answering a Bluetooth call; the link star
 /// The event the page listens to for a dropped link.
 pub const CLOSED_EVENT: &str = "winble:closed";
 
+mod links;
+
+#[derive(Clone, Serialize)]
+struct Closed {
+    link: u64,
+    reason: &'static str,
+}
+
 struct Link {
-    /// Which link this is, so a close meant for an earlier one leaves it alone.
-    id: u64,
     device: BluetoothLEDevice,
     service: GattDeviceService,
     rx: GattCharacteristic,
@@ -88,11 +94,17 @@ struct Link {
 }
 
 /// What lives on the worker thread and nowhere else.
-#[derive(Default)]
 struct Worker {
-    link: Option<Link>,
-    /// Links opened so far, which numbers them.
-    opened: u64,
+    links: links::Links<Link>,
+}
+
+impl Worker {
+    fn close_device(&mut self, app: &AppHandle, mac: u64) {
+        if let Some((link, old)) = self.links.take_device(mac) {
+            let _ = app.emit(CLOSED_EVENT, Closed { link, reason: "Bluetooth connection replaced" });
+            close_link(old);
+        }
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send + 'static>;
@@ -100,6 +112,7 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send + 'static>;
 /// What a worker shares with those waiting on it.
 #[derive(Default)]
 struct Life {
+    links: links::Active,
     /// Counted up by every pump on the worker's thread: its sign of life.
     beat: AtomicU64,
     /// Set once the worker is given up on. Should its call ever return, it
@@ -137,7 +150,7 @@ enum PinCommand {
 struct ActivePairing {
     id: u64,
     mac: u64,
-    name: String,
+    name: Option<String>,
     commands: Sender<PinCommand>,
     finished: Arc<Mutex<Option<Result<String, String>>>>,
     /// Closed when the pairing thread exits, so cancelling a previous pairing can wait briefly
@@ -181,8 +194,10 @@ impl WinBle {
         }
     }
 
-    fn cancel_pairing(&self) {
-        let active = self.pairing.lock().ok().and_then(|mut slot| slot.take());
+    fn cancel_pairing(&self, mac: u64) {
+        let active = self.pairing.lock().ok().and_then(|mut slot| {
+            if slot.as_ref().is_some_and(|active| active.mac == mac) { slot.take() } else { None }
+        });
         if let Some(active) = active {
             let _ = active.commands.send(PinCommand::Cancel);
             let _ = active.exited.recv_timeout(Duration::from_secs(2));
@@ -198,7 +213,7 @@ impl WinBle {
     }
 
     /// Runs `f` on the worker and waits for its answer, blocking the caller.
-    fn run<T, F>(&self, f: F) -> Result<Result<T, String>, Stalled>
+    fn run<T, F>(&self, f: F) -> Result<Result<T, String>, Vec<u64>>
     where
         T: Send + 'static,
         F: FnOnce(&mut Worker) -> Result<T, String> + Send + 'static,
@@ -218,8 +233,9 @@ impl WinBle {
             Ok(Some(answer)) => Ok(answer),
             Ok(None) => Ok(Err("the BLE worker dropped the job".into())),
             Err(Stalled) => {
+                let links = life.links.retire();
                 self.replace(&life);
-                Err(Stalled)
+                Err(links)
             }
         }
     }
@@ -273,7 +289,7 @@ fn worker_main(jobs: Receiver<Job>, life: Arc<Life>) {
     LIFE.with(|own| {
         let _ = own.set(life.clone());
     });
-    let mut worker = Worker::default();
+    let mut worker = Worker { links: links::Links::new(life.links.clone()) };
     loop {
         match jobs.recv_timeout(Duration::from_millis(10)) {
             Ok(_) if life.retired.load(Ordering::Relaxed) => break,
@@ -313,8 +329,10 @@ where
     let outcome = tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().run(f))
         .await
         .map_err(|e| e.to_string())?;
-    outcome.unwrap_or_else(|Stalled| {
-        let _ = app.emit(CLOSED_EVENT, STALLED);
+    outcome.unwrap_or_else(|links| {
+        for link in links {
+            let _ = app.emit(CLOSED_EVENT, Closed { link, reason: STALLED });
+        }
         Err(STALLED.into())
     })
 }
@@ -727,7 +745,7 @@ fn open_link(app: AppHandle, id: u64, mac: u64, address: &str, on_frame: Channel
             move |sender: windows::core::Ref<BluetoothLEDevice>, _: windows::core::Ref<windows::core::IInspectable>| {
                 if let Some(device) = sender.as_ref() {
                     if device.ConnectionStatus()? == BluetoothConnectionStatus::Disconnected {
-                        let _ = app.emit(CLOSED_EVENT, "Bluetooth device disconnected");
+                        let _ = app.emit(CLOSED_EVENT, Closed { link: id, reason: "Bluetooth device disconnected" });
                     }
                 }
                 Ok(())
@@ -736,7 +754,7 @@ fn open_link(app: AppHandle, id: u64, mac: u64, address: &str, on_frame: Channel
         .map_err(|e| err("status", e))?;
 
     log::info!("winble: link up to {name}");
-    Ok(Link { id, device, service, rx, tx, value_token, status_token })
+    Ok(Link { device, service, rx, tx, value_token, status_token })
 }
 
 /// Outcome of starting BLE pairing: either Windows bonded without asking for a PIN,
@@ -985,70 +1003,64 @@ fn run_pairing(
 #[tauri::command]
 pub async fn winble_begin_pair(app: AppHandle, address: String) -> Result<PairStart, String> {
     let mac = parse_address(&address)?;
-    // If we are already holding a live PIN prompt open for this exact radio, keep it.
-    {
-        let state = app.state::<WinBle>();
-        if let Ok(slot) = state.pairing.lock() {
-            if let Some(active) = slot.as_ref() {
-                let still_waiting = active.finished.lock().map(|f| f.is_none()).unwrap_or(false);
-                if active.mac == mac && still_waiting {
-                    return Ok(PairStart::Pin { name: active.name.clone() });
-                }
-            }
-        };
-    }
-
-    // Close any previous pairing and any open GATT link before initiating pairing.
-    {
-        let owner = app.clone();
-        tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    on_worker(&app, |worker| {
-        if let Some(old) = worker.link.take() {
-            close_link(old);
-        }
-        Ok(())
-    })
-    .await?;
-
+    let state = app.state::<WinBle>();
     let (started_tx, started_rx) = mpsc::channel::<Result<PairStart, String>>();
     let (commands_tx, commands_rx) = mpsc::channel::<PinCommand>();
     let (exited_tx, exited_rx) = mpsc::channel::<()>();
     let finished = Arc::new(Mutex::new(None));
-    let id = app.state::<WinBle>().next_pairing_id.fetch_add(1, Ordering::Relaxed);
-
-    let finished_thread = finished.clone();
-    std::thread::Builder::new()
-        .name("winble-pair".into())
-        .spawn(move || run_pairing(mac, started_tx, commands_rx, finished_thread, exited_tx))
-        .map_err(|e| format!("pairing thread: {e}"))?;
-
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        started_rx
-            .recv_timeout(PAIR_CONFIRM_DEADLINE + Duration::from_secs(10))
-            .map_err(|_| "pairing thread exited unexpectedly".to_string())?
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    match result {
-        Ok(PairStart::Pin { name }) => {
-            if let Ok(mut slot) = app.state::<WinBle>().pairing.lock() {
-                *slot = Some(ActivePairing {
-                    id,
-                    mac,
-                    name: name.clone(),
-                    commands: commands_tx,
-                    finished,
-                    exited: exited_rx,
-                });
+    let id = state.next_pairing_id.fetch_add(1, Ordering::Relaxed);
+    {
+        // Register before the first await: cancellation can arrive before
+        // Windows asks for a PIN. Never retire another radio's pairing.
+        let mut slot = state.pairing.lock().map_err(|_| "pairing lock".to_string())?;
+        if let Some(active) = slot.as_ref() {
+            if active.finished.lock().map(|f| f.is_none()).unwrap_or(false) {
+                if active.mac == mac {
+                    if let Some(name) = active.name.clone() {
+                        return Ok(PairStart::Pin { name });
+                    }
+                }
+                return Err("Bluetooth pairing already in progress".into());
             }
-            Ok(PairStart::Pin { name })
         }
-        other => other,
+        *slot = Some(ActivePairing {
+            id, mac, name: None, commands: commands_tx, finished: finished.clone(), exited: exited_rx,
+        });
     }
+
+    let result = async {
+        let events = app.clone();
+        on_worker(&app, move |worker| {
+            worker.close_device(&events, mac);
+            Ok(())
+        })
+        .await?;
+        if !state.pairing.lock().map_err(|_| "pairing lock".to_string())?.as_ref().is_some_and(|p| p.id == id) {
+            return Err("pairing cancelled".to_string());
+        }
+        std::thread::Builder::new()
+            .name("winble-pair".into())
+            .spawn(move || run_pairing(mac, started_tx, commands_rx, finished, exited_tx))
+            .map_err(|e| format!("pairing thread: {e}"))?;
+        tauri::async_runtime::spawn_blocking(move || {
+            started_rx
+                .recv_timeout(PAIR_CONFIRM_DEADLINE + Duration::from_secs(10))
+                .map_err(|_| "pairing thread exited unexpectedly".to_string())?
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }.await;
+
+    let mut slot = state.pairing.lock().map_err(|_| "pairing lock".to_string())?;
+    let Some(active) = slot.as_mut().filter(|p| p.id == id) else {
+        return Err("pairing cancelled".into());
+    };
+    if let Ok(PairStart::Pin { name }) = &result {
+        active.name = Some(name.clone());
+    } else {
+        *slot = None;
+    }
+    result
 }
 
 /// Submits the PIN read from the radio's screen to the pairing held open by `winble_begin_pair`.
@@ -1090,9 +1102,10 @@ pub async fn winble_submit_pin(app: AppHandle, address: String, pin: String) -> 
 
 /// Aborts an in-progress interactive pairing (e.g. when the user clicks Cancel).
 #[tauri::command]
-pub async fn winble_cancel_pair(app: AppHandle) -> Result<(), String> {
+pub async fn winble_cancel_pair(app: AppHandle, address: String) -> Result<(), String> {
+    let mac = parse_address(&address)?;
     let owner = app.clone();
-    tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing())
+    tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing(mac))
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -1104,20 +1117,17 @@ pub async fn winble_connect(app: AppHandle, address: String, on_frame: Channel<V
     let mac = parse_address(&address)?;
     {
         let owner = app.clone();
-        tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing())
+        tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing(mac))
             .await
             .map_err(|e| e.to_string())?;
     }
     let events = app.clone();
     on_worker(&app, move |worker| {
-        if let Some(old) = worker.link.take() {
-            close_link(old);
-        }
-        worker.opened += 1;
-        let id = worker.opened;
+        worker.close_device(&events, mac);
+        let id = links::next_link();
         let link = open_link(events, id, mac, &address, on_frame)?;
         let name = link.device.Name().map(|n| n.to_string()).unwrap_or_default();
-        worker.link = Some(link);
+        worker.links.add(id, mac, link);
         Ok(Connected { name, link: id })
     })
     .await
@@ -1125,9 +1135,9 @@ pub async fn winble_connect(app: AppHandle, address: String, on_frame: Channel<V
 
 /// One frame, written with response so a refusal is heard rather than dropped.
 #[tauri::command]
-pub async fn winble_send(app: AppHandle, data: Vec<u8>) -> Result<(), String> {
+pub async fn winble_send(app: AppHandle, link: u64, data: Vec<u8>) -> Result<(), String> {
     on_worker(&app, move |worker| {
-        let link = worker.link.as_ref().ok_or("not connected")?;
+        let link = worker.links.get(link).ok_or("not connected")?;
         let writer = DataWriter::new().map_err(|e| err("write", e))?;
         writer.WriteBytes(&data).map_err(|e| err("write", e))?;
         let buffer = writer.DetachBuffer().map_err(|e| err("write", e))?;
@@ -1143,20 +1153,10 @@ pub async fn winble_send(app: AppHandle, data: Vec<u8>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn winble_disconnect(app: AppHandle, link: Option<u64>) -> Result<(), String> {
-    {
-        let owner = app.clone();
-        tauri::async_runtime::spawn_blocking(move || owner.state::<WinBle>().cancel_pairing())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+pub async fn winble_disconnect(app: AppHandle, link: u64) -> Result<(), String> {
     on_worker(&app, move |worker| {
-        // A connect given up on can finish after the next one has begun, and
-        // its close then waits behind that connect: it must not take the new link down.
-        if worker.link.as_ref().is_some_and(|open| link.is_none_or(|id| open.id == id)) {
-            if let Some(open) = worker.link.take() {
-                close_link(open);
-            }
+        if let Some(open) = worker.links.take(link) {
+            close_link(open);
         }
         Ok(())
     })

@@ -51,7 +51,7 @@
 - The offline ARM64 installer now includes the ARM64 version of WebView2 for computers without a runtime or an internet connection.
 
 ### Fixes
-- On Linux, Bluetooth search stays active until scanning finishes. The app explains when the adapter or Bluetooth service is unavailable.
+- On Linux and macOS, Bluetooth search stays active until scanning finishes. On Linux, the app also explains when the adapter or Bluetooth service is unavailable.
 - On Android (Ommesh Native), panning the map, dragging the node sheet, and keeping the Network tab open with large node tables are now smooth and no longer burn CPU/GPU while idle: contact timestamps and map projections are computed once instead of crossing FFI hundreds of times per frame, dragging the sheet no longer recomposes the screen or redraws the map, and the self-radio pulse draws without triggering continuous 60 FPS offscreen layers.
 - Switching to a different connection for the same radio keeps recent messages and route settings even when a save is still running.
 - P2P mini-apps (Chess, Checkers, Battleship) and other MCEP extensions now work again with `ommesh-fw` builds that dropped the legacy `-rs` suffix from their firmware version string, across web, desktop, iOS, and Android.
@@ -63,7 +63,7 @@
 - Automatic and manual contact clean-up no longer removes actively heard repeaters or nodes whose own clock lags behind or reset after a reboot (#145): clean-up and freshness logic now live in the shared Rust core (`meshcore-domain::tidy`), judge staleness by the local radio's `lastMod` and local `lastHeardAt` observations instead of `min(lastAdvert, lastMod)`, and track `lastHeardAt` across raw adverts, replies, ACKs, and reappearing contacts in both the Rust and TypeScript sessions.
 - On iOS, reading a message now clears its notification even after a second radio connects or disconnects. Each radio keeps its own notices.
 - On Android 13+, Ommesh Native now finishes connecting right after entering the Bluetooth PIN: system Bluetooth receivers are registered as exported for Android's Bluetooth process, and the app re-checks the device's actual pairing state during pairing and before timing out.
-- On Windows a Bluetooth write or disconnect now targets its own radio, and cancelling a pairing no longer reopens it. The single-link Linux plugin warns before replacing a live connection.
+- On Windows a Bluetooth write or disconnect now targets its own radio, and cancelling a pairing no longer reopens it. On Linux and macOS, the single-link Bluetooth plugin warns before replacing a live connection.
 - On Android, a Wi-Fi/TCP link now closes its socket and stops its reader and writer worker threads on every disconnect, read error, or failed connection attempt, so repeated reconnects no longer accumulate leaked sockets or threads.
 - Desktop and mobile now notice a Wi-Fi disconnect even while opening a radio. Cancelling a desktop USB scan also stops pending port checks.
 - On Android, the Noise tile under Settings › Readings now shows its own measurement timestamp updated only when the radio actually answers `StatsRadio`, instead of sharing the group's newest battery or telemetry timestamp. If a refresh gets no `StatsRadio` reply, the previous noise floor stays visible while the tile explicitly notes that there is no new reading.

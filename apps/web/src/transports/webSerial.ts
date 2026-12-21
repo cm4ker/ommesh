@@ -211,10 +211,9 @@ function found(port: SerialPort, id: string): FoundDevice {
 }
 
 // getPorts() can change order while the picker or port settings are open.
-// Keep a handle's identity for this page. Only an unambiguous USB model can
-// be matched on a later visit. Never recycle its ID for a replacement here.
+// Keep a handle's identity for this page. An unambiguous USB model stays
+// stable across reboots/replugs as long as no other live handle owns it.
 const handles = new WeakMap<SerialPort, string>();
-const claimed = new Set<string>();
 
 async function grantedPorts() {
   const ports = await navigator.serial.getPorts();
@@ -226,20 +225,25 @@ async function grantedPorts() {
     let id = handles.get(port);
     if (!id) {
       const model = models[i];
-      id = model && !claimed.has(model) && models.indexOf(model) === models.lastIndexOf(model)
+      const takenLive = model ? ports.some((other) => other !== port && handles.get(other) === model) : false;
+      id = model && !takenLive && models.indexOf(model) === models.lastIndexOf(model)
         ? model
         : `port:${crypto.getRandomValues(new Uint32Array(4)).join("-")}`;
       handles.set(port, id);
-      if (model) claimed.add(model);
     }
     return { port, id };
   });
 }
 
-async function portOf(device: FoundDevice): Promise<SerialPort> {
+async function findPort(device: FoundDevice): Promise<SerialPort | null> {
   const match = (await grantedPorts()).find(({ id }) => id === device.id);
-  if (!match) throw new Error(t("connect.error.pickPort"));
-  return match.port;
+  return match?.port ?? null;
+}
+
+async function portOf(device: FoundDevice): Promise<SerialPort> {
+  const port = await findPort(device);
+  if (!port) throw new Error(t("connect.error.pickPort"));
+  return port;
 }
 
 /** Preserve the existing per-model baud rate and line settings. */
@@ -266,8 +270,12 @@ export const webSerialConnector: Connector = {
     }
   },
 
-  async connect(device) {
-    const port = device ? await portOf(device) : await navigator.serial.requestPort();
+  async connect(device, options) {
+    let port = device ? await findPort(device) : null;
+    if (!port) {
+      if (device && options?.mayAsk === false) throw new Error(t("connect.error.pickPort"));
+      port = await navigator.serial.requestPort();
+    }
     const settings = portSettings(keyOf(device ?? found(port, "")));
     const transport = new WebSerialTransport(port, settings.baud, settings.lines === "auto" ? null : linesOf(settings.lines));
     await transport.open();

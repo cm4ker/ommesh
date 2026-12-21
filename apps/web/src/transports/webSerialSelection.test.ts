@@ -50,32 +50,38 @@ test("identical adapters keep separate identities when the raw console reopens t
   assert.deepEqual((await connector.remembered()).map((d) => d.id), [second!.id, first!.id]);
 });
 
-test("a replacement of the same model cannot take a missing port's selection", async (ctx) => {
-  await setLanguagePreference("en");
+test("a rebooted or replugged single radio keeps its USB model identity and reconnects", async (ctx) => {
   const original = adapter(5);
   const api = ports(ctx, original);
   const selected = (await connector.remembered())[0]!;
-  const replacement = adapter(5);
-  api.list = [replacement];
-  await assert.rejects(connector.connect(selected), /pick a port/);
-  await assert.rejects(connector.port!.openRaw(selected, 115200), /pick a port/);
-  assert.notEqual((await connector.remembered())[0]?.id, selected.id);
-  assert.equal(replacement.opens, 0);
+  // Chromium yields a fresh SerialPort handle after a native USB CDC reboot or replug.
+  const rebooted = adapter(5);
+  api.list = [rebooted];
+  const session = await connector.connect(selected);
+  await session.close();
+  assert.equal((await connector.remembered())[0]?.id, selected.id);
+  assert.equal(original.opens, 0);
+  assert.equal(rebooted.opens, 1);
 });
 
-test("a stale numeric slot is never reused, including a port without USB metadata", async (ctx) => {
+test("a stale numeric slot falls back to the browser picker on user click, but never in background retries or openRaw", async (ctx) => {
   await setLanguagePreference("en");
   const serial = adapter();
-  ports(ctx, serial);
+  const api = ports(ctx, serial);
   const current = (await connector.remembered())[0]!;
-  await assert.rejects(connector.connect({ ...current, id: "0" }), /pick a port/);
+  let prompts = 0;
+  Object.assign(api, { requestPort: async () => { prompts++; return serial; } });
+  await assert.rejects(connector.connect({ ...current, id: "0" }, { mayAsk: false }), /pick a port/);
+  await assert.rejects(connector.port!.openRaw({ ...current, id: "0" }, 115200), /pick a port/);
+  assert.equal(prompts, 0);
   assert.equal(serial.opens, 0);
-  const session = await connector.connect(current);
-  await session.close();
+  const picked = await connector.connect({ ...current, id: "0" });
+  await picked.close();
+  assert.equal(prompts, 1);
   assert.equal(serial.opens, 1);
 });
 
-test("a missing grant cannot silently launch a picker, but a manual choice still works", async (ctx) => {
+test("a missing grant opens the browser picker on user click, but never during background retries", async (ctx) => {
   await setLanguagePreference("en");
   const a = adapter(6);
   const api = ports(ctx, a);
@@ -84,12 +90,15 @@ test("a missing grant cannot silently launch a picker, but a manual choice still
   let prompts = 0;
   Object.assign(api, { requestPort: async () => { prompts++; return a; } });
   api.list = [];
-  await assert.rejects(connector.connect(wanted), /pick a port/);
+  await assert.rejects(connector.connect(wanted, { mayAsk: false }), /pick a port/);
   assert.equal(prompts, 0);
+  const recovered = await connector.connect(wanted);
+  await recovered.close();
+  assert.equal(prompts, 1);
   const chosen = await connector.connect(null);
   await chosen.close();
-  assert.equal(prompts, 1);
-  assert.equal(a.opens, 1);
+  assert.equal(prompts, 2);
+  assert.equal(a.opens, 2);
 });
 
 test("adding a second identical model cannot change the first handle's ID", async (ctx) => {

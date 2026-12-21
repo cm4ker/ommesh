@@ -2,13 +2,10 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorText } from "../i18n/errors.js";
 import { t } from "../i18n/index.js";
-import { flushDrafts } from "./drafts.js";
-import { getLink, pauseForUpdate } from "./link.js";
 import { isTauri } from "./platform.js";
-import { session } from "./session.js";
 import { readSetting, writeSetting } from "./storage.js";
 import { UpdateController, type UpdateChannel } from "./updateController.js";
-import { radioBusyForUpdate } from "./updateSafety.js";
+import { prepareInstallation } from "./updateRadios.js";
 
 const CHANNEL_KEY = "meshnet.updates.channel";
 const AUTO_KEY = "meshnet.updates.auto";
@@ -78,22 +75,4 @@ export function initializeUpdates(): Promise<void> {
   return initializing;
 }
 
-async function prepareInstallation(): Promise<() => Promise<void>> {
-  const deadline = Date.now() + 45_000;
-  while (session.hasPendingCommands || radioBusyForUpdate(session.getState()) || getLink().phase === "connecting") {
-    if (Date.now() >= deadline) throw new Error(t("app.update.error.radioBusy"));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  flushDrafts();
-  // Fail while the radio is still connected if storage is unavailable.
-  await session.flush();
-  const resume = await pauseForUpdate();
-  try {
-    await session.flush();
-  } catch (error) {
-    await resume().catch(() => undefined);
-    throw error;
-  }
-  return resume;
-}
 export const installUpdate = () => updates.install(prepareInstallation);

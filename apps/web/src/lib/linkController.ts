@@ -293,15 +293,18 @@ export class LinkController {
   }
 
   async pauseForUpdate(): Promise<() => Promise<void>> {
+    // Pausing a link is temporary. Keep the remembered target and do not
+    // invoke onDisconnected, which would rewrite the startup list.
     const previous = this.wantedLink;
+    if (!previous || this.state.phase !== "connected") return async () => {};
+    this.cancelRetry();
+    const generation = ++this.generation;
+    this.set({ phase: "idle", retrying: false, waiting: false });
     const resume = async () => {
-      if (previous) {
-        await this.session.flush();
-        await this.connectWith(previous.connector, previous.device);
-      }
+      if (generation === this.generation) await this.connectWith(previous.connector, previous.device);
     };
     try {
-      await this.disconnect();
+      await this.session.disconnect();
     } catch (error) {
       await resume().catch(() => undefined);
       throw error;

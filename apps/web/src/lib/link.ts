@@ -50,10 +50,6 @@ export function cancelConnect(): Promise<void> {
   return disconnectActiveOrCancelAdd();
 }
 
-export function pauseForUpdate(): Promise<() => Promise<void>> {
-  return currentLinkController().pauseForUpdate();
-}
-
 export function reconnectNow(): void {
   currentLinkController().reconnectNow();
 }

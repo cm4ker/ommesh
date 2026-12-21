@@ -825,10 +825,13 @@ button.hop {
 }
 .bubble.assembling.incomplete {
   border: 1px solid color-mix(in oklab, var(--warning) 55%, var(--border-strong));
-  background: color-mix(in oklab, var(--warning) 7%, var(--bubble-in));
+  background: color-mix(in oklab, var(--asm-warning-tint, var(--warning)) 7%, var(--bubble-in));
 }
 /* Inverted palettes (Onyx): the bubble's ink must not be paired with the
    chat ground, and warning text needs the bubble's own contrast too. */
+:root[data-bubbles] {
+  --asm-warning-tint: var(--warning);
+}
 :where(:root[data-bubbles]) .bubble.assembling {
   --warning: var(--bubble-warning);
 }

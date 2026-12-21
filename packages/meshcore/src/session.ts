@@ -2088,11 +2088,16 @@ export class MeshSession {
       if (previous && previous !== this && previous.state.self?.key === key) {
         // Transfer synchronously up to onReady, which disposes the old slot.
         // Its live history may be newer than IndexedDB even after a failed save.
-        const live = historyOf(previous.state);
+        // Any send still in flight on the retiring transport will be interrupted
+        // when that slot disconnects, so mark it failed just like readHistory() does.
+        const rawLive = historyOf(previous.state);
+        const live = rawLive.messages.some((m) => m.status === "sending")
+          ? { ...rawLive, messages: rawLive.messages.map(interruptedSend) }
+          : rawLive;
         if (previous.unreadHistory === key) {
           persisted = persisted ? mergeHistory(persisted, live) : live;
         } else {
-          persisted = live;
+          persisted = held ? mergeHistory(live, held.history) : live;
           this.unreadHistory = null;
         }
         // A write already in progress must finish before our first write. A

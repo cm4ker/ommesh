@@ -86,3 +86,38 @@ test("a failed replacement handshake leaves the original radio and its writes in
   await original.flush();
   assert.equal((saved as PersistedState | null)?.routing?.resetAfterMin, 360);
 });
+
+test("handover marks an in-flight sending message from the retiring transport as failed", async (t) => {
+  t.mock.method(storage, "load", async () => null);
+  t.mock.method(storage, "save", async () => undefined);
+  t.after(async () => { closeAddRadio(); await disconnectAllRadios(); });
+
+  let stallSend = false;
+  const stallingConnector = {
+    ...demoConnector,
+    id: "stalling-ble",
+    connect: async () => {
+      const radio = await demoConnector.connect(null);
+      const send = radio.send.bind(radio);
+      radio.send = async (frame: Uint8Array) => {
+        if (stallSend && frame[0] === Cmd.SendChannelTxtMsg) return new Promise<void>(() => undefined);
+        await send(frame);
+      };
+      return radio;
+    },
+  };
+  await connectWith(stallingConnector, { id: "stalling-ble", name: "stalling-ble", detail: null, rssi: null });
+  const old = getActiveSlot().session;
+  stallSend = true;
+  const pending = old.sendText("ch:0", "stuck-on-old-link").catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(old.getState().messages.some((m) => m.text === "stuck-on-old-link" && m.status === "sending"), true);
+
+  openAddRadio();
+  await connect("tcp-replacement");
+  await pending;
+  const current = getActiveSlot().session;
+  const carried = current.getState().messages.find((m) => m.text === "stuck-on-old-link");
+  assert.ok(carried, "message should be carried over to the new session");
+  assert.equal(carried.status, "failed", "in-flight send from retired transport must not remain stuck in sending");
+});

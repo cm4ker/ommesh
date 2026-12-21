@@ -90,6 +90,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
     <!-- A buzz in place of the signal for the app's own banner while the ringer is on vibrate (NoticesPlugin.chime). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Legacy Bluetooth permissions otherwise imply a hardware requirement even for Wi-Fi radios. -->
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />

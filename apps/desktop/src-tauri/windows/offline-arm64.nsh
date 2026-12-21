@@ -10,6 +10,7 @@
   ${If} $UpdateMode <> 1
     ReadRegStr $R6 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
     ${If} $R6 == ""
+    ${OrIf} $R6 == "0.0.0.0"
       ReadRegStr $R6 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
     ${EndIf}
     ${If} $R6 == ""

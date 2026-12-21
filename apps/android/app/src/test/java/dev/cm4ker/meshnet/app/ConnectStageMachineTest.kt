@@ -3,6 +3,7 @@ package dev.cm4ker.meshnet.app
 import dev.cm4ker.meshnet.app.model.ConnectStage
 import dev.cm4ker.meshnet.app.model.ConnectStageMachine
 import dev.cm4ker.meshnet.app.model.LinkReconnectState
+import dev.cm4ker.meshnet.app.model.SessionSnapshot
 import dev.cm4ker.meshnet.app.model.SessionStatus
 import dev.cm4ker.meshnet.app.session.LogEntry
 import dev.cm4ker.meshnet.app.radio.RadioConnectFailure
@@ -26,6 +27,9 @@ class ConnectStageMachineTest {
         assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(false, 1))
         assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(true, 4))
         assertEquals(RadioConnectFailure.TRANSIENT, ReconnectPolicy.handshakeFailure(true, null))
+        assertEquals(1, SessionSnapshot.fromMetaJson("""{"appStartErrorCode":1}""").appStartErrorCode)
+        assertNull(SessionSnapshot.fromMetaJson("""{}""").appStartErrorCode)
+        assertNull(SessionSnapshot.fromMetaJson("""{"appStartErrorCode":999}""").appStartErrorCode)
     }
 
 

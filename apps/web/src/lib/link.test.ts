@@ -264,3 +264,71 @@ test("a TCP maintenance listener answers device info then rejects a full session
     await disconnect();
   }
 });
+
+test("dropped TCP reconnect stops retrying when APP_START is unsupported, while non-TCP still retries", async () => {
+  // Non-TCP (BLE) still retries on UnsupportedCmd.
+  let bleCalls = 0;
+  const bleConnector: Connector = {
+    ...slowConnector().connector,
+    id: "ble-fixture",
+    kind: "ble",
+    mode: "scan",
+    connect: async () => {
+      bleCalls++;
+      throw new MeshCoreError(ErrCode.UnsupportedCmd, "appStart");
+    },
+  };
+  try {
+    await assert.rejects(connectWith(bleConnector, radio("ble-1")), MeshCoreError);
+    assert.equal(bleCalls, 3);
+  } finally {
+    await disconnect();
+  }
+
+  // Dropped TCP link transitioning through retry() stops immediately on UnsupportedCmd.
+  let tcpPhase: "open" | "reject" = "open";
+  let tcpConnects = 0;
+  const active: { transport?: Transport } = {};
+  class DroppableTcp extends BaseTransport {
+    readonly kind = "tcp" as const;
+    readonly label = "tcp-drop";
+    async send(frame: Uint8Array): Promise<void> {
+      const answer = frame[0] === Cmd.DeviceQuery
+        ? new ByteWriter().u8(Resp.DeviceInfo).u8(14).u8(175).u8(40).u32(0)
+            .fixedString("01 Jan 2026", 12).fixedString("V3", 40).fixedString("ommesh-fw 1", 20).u8(0).u8(0).toBytes()
+        : Uint8Array.of(Resp.Err, ErrCode.UnsupportedCmd);
+      queueMicrotask(() => this.emitFrame(answer));
+    }
+    protected async shutdown(): Promise<void> {}
+  }
+  const tcpConnector: Connector = {
+    ...slowConnector().connector,
+    id: "tcp-drop-fixture",
+    kind: "tcp",
+    mode: "address",
+    connect: async () => {
+      tcpConnects++;
+      if (tcpPhase === "open") {
+        const inner = await demoConnector.connect(null);
+        active.transport = inner;
+        return inner;
+      }
+      return new DroppableTcp();
+    },
+  };
+  try {
+    await connectWith(tcpConnector, radio("test.local"));
+    assert.equal(getLink().phase, "connected");
+    tcpPhase = "reject";
+    await active.transport?.close();
+    await until(() => getLink().waiting);
+    reconnectNow();
+    await until(() => getLink().phase === "failed");
+    assert.equal(tcpConnects, 2);
+    assert.equal(getLink().phase, "failed");
+    assert.equal(getLink().retrying, false);
+    assert.match(getLink().error ?? "", /USB.*Bluetooth/);
+  } finally {
+    await disconnect();
+  }
+});

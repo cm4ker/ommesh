@@ -131,9 +131,11 @@ object ReconnectPolicy {
     internal fun mayResumePermissionBlockedLink(isBle: Boolean, state: LinkReconnectState, granted: Boolean): Boolean =
         isBle && state.needsBluetoothPermission && granted
 
+    private const val ERR_UNSUPPORTED_CMD = 1
+
     /** The protocol's ERR_UNSUPPORTED_CMD from APP_START, never a transport error string. */
     fun handshakeFailure(tcp: Boolean, appStartErrorCode: Int?): RadioConnectFailure =
-        if (tcp && appStartErrorCode == 1) RadioConnectFailure.UNSUPPORTED_COMPANION else RadioConnectFailure.TRANSIENT
+        if (tcp && appStartErrorCode == ERR_UNSUPPORTED_CMD) RadioConnectFailure.UNSUPPORTED_COMPANION else RadioConnectFailure.TRANSIENT
 
     fun shouldRetryInitialConnect(tryNo: Int, maxTries: Int, failure: RadioConnectFailure): Boolean =
         tryNo < maxTries && failure == RadioConnectFailure.TRANSIENT
@@ -1680,6 +1682,11 @@ class OmmeshController(
                     if (next is TcpTransport) {
                         while (transport === next && pendingFrames.isNotEmpty()) {
                             drainFramesOnWorker(next, reschedule = false)
+                        }
+                        // Flush any handshake failure metadata (e.g. APP_START ERR_UNSUPPORTED_CMD)
+                        // immediately instead of letting UI publish throttling lose it to EOF.
+                        if (transport === next && metaDirty) {
+                            publishUiNow()
                         }
                     }
                     if (transport !== next) return@post

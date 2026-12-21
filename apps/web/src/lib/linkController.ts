@@ -57,6 +57,10 @@ const RETRY_MAX_MS = 30_000;
  */
 const OFF_RETRY_MS = 2_000;
 
+function isUnsupportedCompanion(connector: Connector, error: unknown): boolean {
+  return connector.kind === "tcp" && error instanceof MeshCoreError && error.command === "appStart" && error.code === ErrCode.UnsupportedCmd;
+}
+
 export interface LinkControllerCallbacks {
   /** A same-key slot that onReady will retire when this connection succeeds. */
   historyOwner?: (key: string) => MeshSession | undefined;
@@ -241,7 +245,7 @@ export class LinkController {
         return;
       } catch (error) {
         if (gen !== this.generation || usable) return;
-        if (connector.kind === "tcp" && error instanceof MeshCoreError && error.command === "appStart" && error.code === ErrCode.UnsupportedCmd) {
+        if (isUnsupportedCompanion(connector, error)) {
           this.set({ phase: "failed", error: t("connect.error.unsupportedCompanion"), attempt: 0, retrying: false });
           throw error;
         }
@@ -375,6 +379,10 @@ export class LinkController {
       }, (key) => gen === this.generation ? this.callbacks.historyOwner?.(key) : undefined);
     } catch (error) {
       if (gen !== this.generation || usable) return;
+      if (isUnsupportedCompanion(link.connector, error)) {
+        this.set({ phase: "failed", error: t("connect.error.unsupportedCompanion"), retrying: false, attempt: 0 });
+        return;
+      }
       const message = errorText(error);
       if (needsPairing(error)) {
         this.set({ phase: "failed", error: message, retrying: false, attempt: 0, unpaired: true, pair: canPair(link.connector, link.device, error) });

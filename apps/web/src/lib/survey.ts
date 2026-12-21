@@ -25,8 +25,8 @@ import { hasPosition } from "./geo.js";
 import { askWhoHears, asksLeft, hearsListening, LISTEN_MS, noteAsk, recentAsks } from "./hears.js";
 import { noteHeardUs } from "./links.js";
 import { getPhoneState, holdPhone, locateOnce, locateText, LocateError } from "./phonePosition.js";
-import { getRadiosSnapshot } from "./radios.js";
-import { coreSurvey, coreSurveyStart, coreSurveyStop, onCoreSurvey, relayCarries, type CoreSurveyAnswer } from "./relay.js";
+import { getRadiosSnapshot, useRadios } from "./radios.js";
+import { coreSurvey, coreSurveyStart, coreSurveyStop, onCoreSurvey, relayCarries, useRelay, type CoreSurveyAnswer } from "./relay.js";
 import { session, storage } from "./session.js";
 import { readSetting, writeSetting } from "./storage.js";
 import { CHECK_EVERY_MS, CHECK_RETRY_MS, checkDue, checkTurn, pointsToAdd, surveyDevice, surveyStep, type Survey, type SurveyPoint } from "./surveyData.js";
@@ -78,9 +78,12 @@ function subscribe(listener: () => void): () => void {
 /** The surveys of the radio connected, read from the device the first time they are wanted. */
 export function useSurveys(): SurveysState {
   const radio = session.getState().self?.key ?? null;
+  const { slots } = useRadios();
+  useRelay();
+  const deviceId = radio ? surveyDevice(radio, slots, relayCarries) : undefined;
   useEffect(() => {
     if (radio) void loadSurveys(radio);
-  }, [radio]);
+  }, [radio, deviceId]);
   return useSyncExternalStore(subscribe, getSurveys);
 }
 
@@ -100,12 +103,23 @@ export function runningSurvey(): Survey | null {
 const storeKey = (radio: string) => `surveys:${radio}`;
 
 let loading: { radio: string; done: Promise<void> } | null = null;
+/** Which `(radio, deviceId)` link we already reconciled with the phone's radio core. */
+let coreChecked: { radio: string; deviceId: string } | null = null;
 
-/** Reads the radio's surveys once, however many ask at the same time. */
-function loadSurveys(radio: string): Promise<void> {
-  if (state.radio === radio && state.list) return Promise.resolve();
+/** Reads the radio's surveys once, and reconciles with the phone's radio core whenever its BLE relay comes up. */
+export async function loadSurveys(radio: string): Promise<void> {
   if (state.run && state.radio !== radio) stopSurvey();
-  if (loading?.radio === radio) return loading.done;
+  if (loading?.radio === radio) await loading.done;
+  const deviceId = surveyDevice(radio, getRadiosSnapshot().slots, relayCarries);
+  if (!deviceId && coreChecked?.radio === radio) coreChecked = null;
+  if (state.radio === radio && state.list) {
+    if (!deviceId || state.run || (coreChecked?.radio === radio && coreChecked.deviceId === deviceId)) return;
+    const done = syncCore(radio, deviceId).finally(() => {
+      if (loading?.done === done) loading = null;
+    });
+    loading = { radio, done };
+    return done;
+  }
   const done = readSurveys(radio).finally(() => {
     if (loading?.done === done) loading = null;
   });
@@ -113,21 +127,12 @@ function loadSurveys(radio: string): Promise<void> {
   return done;
 }
 
-async function readSurveys(radio: string): Promise<void> {
-  let list: Survey[] = [];
-  try {
-    const raw = await storage.loadExtra(storeKey(radio));
-    if (Array.isArray(raw)) list = raw as Survey[];
-  } catch {
-    // Unreadable, the list starts empty; nothing is written over it until a survey is made.
-  }
-  const running = runningSurvey();
-  list = list.filter((s) => s.id !== running?.id);
-  // A page made anew finds what the phone's radio core has: a survey it went on with,
-  // or the points it kept of one the app stopped under.
-  const deviceId = surveyDevice(radio, getRadiosSnapshot().slots, relayCarries);
-  const answer = running || !deviceId ? null : await coreSurvey(deviceId).catch(() => null);
-  if (session.getState().self?.key !== radio) return;
+function mergeCoreSnapshot(
+  radio: string,
+  list: Survey[],
+  answer: CoreSurveyAnswer | null,
+  deviceId: string | undefined,
+): { list: Survey[]; taken: CoreSurvey | null; added: boolean } {
   const core = readCore(answer?.json);
   const here = core?.radio === radio;
   let taken: CoreSurvey | null = null;
@@ -145,9 +150,45 @@ async function readSurveys(radio: string): Promise<void> {
   if (answer && core && here && !taken && deviceId) void coreSurveyStop(deviceId).catch(() => undefined);
   // One the app was closed during has ended where its last point is.
   list = list.map((s) => (s.endedAt === null && s.id !== taken?.id ? { ...s, endedAt: s.points.at(-1)?.at ?? s.startedAt } : s));
-  set({ radio, list: running && running.radio === radio ? [running, ...list] : list });
-  if (added) persist();
-  if (taken && deviceId) takeUp(taken, deviceId);
+  return { list, taken, added };
+}
+
+async function readSurveys(radio: string): Promise<void> {
+  let list: Survey[] = [];
+  try {
+    const raw = await storage.loadExtra(storeKey(radio));
+    if (Array.isArray(raw)) list = raw as Survey[];
+  } catch {
+    // Unreadable, the list starts empty; nothing is written over it until a survey is made.
+  }
+  const running = runningSurvey();
+  list = list.filter((s) => s.id !== running?.id);
+  // A page made anew finds what the phone's radio core has: a survey it went on with,
+  // or the points it kept of one the app stopped under.
+  const deviceId = surveyDevice(radio, getRadiosSnapshot().slots, relayCarries);
+  let checkedCore = false;
+  const answer = running || !deviceId
+    ? null
+    : await coreSurvey(deviceId).then((res) => { checkedCore = true; return res; }, () => null);
+  if (session.getState().self?.key !== radio) return;
+  if (deviceId && checkedCore) coreChecked = { radio, deviceId };
+  const merged = mergeCoreSnapshot(radio, list, answer, deviceId);
+  set({ radio, list: running && running.radio === radio ? [running, ...merged.list] : merged.list });
+  if (merged.added) persist();
+  if (merged.taken && deviceId) takeUp(merged.taken, deviceId);
+}
+
+/** Reconciles an already-loaded survey list once the radio's BLE relay comes up or reconnects. */
+async function syncCore(radio: string, deviceId: string): Promise<void> {
+  let checkedCore = false;
+  const answer = await coreSurvey(deviceId).then((res) => { checkedCore = true; return res; }, () => null);
+  if (session.getState().self?.key !== radio || state.radio !== radio || !state.list || state.run) return;
+  if (checkedCore) coreChecked = { radio, deviceId };
+  if (!answer?.json) return;
+  const merged = mergeCoreSnapshot(radio, state.list, answer, deviceId);
+  set({ list: merged.list });
+  if (merged.added) persist();
+  if (merged.taken) takeUp(merged.taken, deviceId);
 }
 
 let saving = Promise.resolve();
@@ -272,8 +313,13 @@ async function follow(survey: Survey): Promise<void> {
   if (state.run?.id !== id) return;
   releasePhone = holdPhone(true);
   // A core that will not take it leaves it to the page, as anywhere else.
+  // If the radio itself disconnected during handoff, stop instead of holding GPS offline.
   const deviceId = state.run.deviceId;
   if (deviceId && !(await handToCore(survey, deviceId)) && state.run?.id === id) {
+    if (!relayCarries(deviceId)) {
+      stopSurvey();
+      return;
+    }
     setRun({ unattended: false, deviceId: undefined });
   }
   tick();
@@ -512,7 +558,10 @@ export function stopSurvey(): string | null {
   if (run.unattended) {
     unhear?.();
     unhear = null;
-    if (run.deviceId) void coreSurveyStop(run.deviceId).then(addLate, () => undefined);
+    if (run.deviceId) {
+      if (coreChecked?.deviceId === run.deviceId) coreChecked = null;
+      void coreSurveyStop(run.deviceId).then(addLate, () => undefined);
+    }
   }
   const survey = surveyById(run.id);
   set({ run: null });

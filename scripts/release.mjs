@@ -175,12 +175,28 @@ export function releaseNews(info, read = readRelease) {
   return news && problems(news).length === 0 ? news : null;
 }
 
+// The Windows build runs in an MSVC environment for the target. An x64
+// runner also packages ARM64. Tauri 2.11 uses the x86 offline runtime for
+// every target other than x64, so only the ARM64 bundle needs its own hook.
+export function offlineConfig(env, host = process.arch) {
+  const arm64 = (env.VSCMD_ARG_TGT_ARCH || host).toLowerCase() === "arm64";
+  const windows = arm64
+    ? { webviewInstallMode: { type: "skip" }, nsis: { installerHooks: "windows/offline-arm64.nsh" } }
+    : { webviewInstallMode: { type: "offlineInstaller", silent: true } };
+  const config = { bundle: { createUpdaterArtifacts: false, windows } };
+  if (arm64) {
+    config.build = { beforeBundleCommand: "powershell.exe -NoProfile -NonInteractive -File src-tauri/windows/webview2-arm64.ps1" };
+  }
+  return config;
+}
+
 export function main(command, directory = "out", env = process.env) {
   const info = releaseInfo(readJson(resolve(root, "package.json")).version, env);
   if (command === "prepare") {
     // Before any build starts, so a tag without its news fails in seconds rather than after the installers.
     releaseNews(info);
     json(resolve(root, "apps/desktop/src-tauri/tauri.release.json"), { version: info.version, bundle: { createUpdaterArtifacts: info.publish } });
+    json(resolve(root, "apps/desktop/src-tauri/tauri.offline.json"), offlineConfig(env));
     if (env.GITHUB_ENV) appendFileSync(env.GITHUB_ENV, `MESHNET_VERSION=${info.version}\n`);
     if (env.GITHUB_OUTPUT) for (const [key, value] of Object.entries(info)) appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
     console.log(JSON.stringify(info));

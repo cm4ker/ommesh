@@ -9,6 +9,15 @@
 !define OLD_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_NAME}"
 
 !macro NSIS_HOOK_PREINSTALL
+  !ifmacrodef OMMESH_ARM64_WEBVIEW2
+    !insertmacro OMMESH_ARM64_WEBVIEW2
+  !else
+    !if "${ARCH}" == "arm64"
+      !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+        !error "Run release.mjs prepare with the ARM64 MSVC target before bundling offline"
+      !endif
+    !endif
+  !endif
   ; Into Meshnet's folder: only on the first Ommesh install, and only when nobody picked another folder.
   ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" ""
   ReadRegStr $R8 SHCTX "${OLD_KEY}" ""

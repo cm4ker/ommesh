@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
-import { makeManifest, newerBuild, pruneDevReleases, publish, releaseInfo, releaseNews } from "./release.mjs";
+import { makeManifest, newerBuild, offlineConfig, pruneDevReleases, publish, releaseInfo, releaseNews } from "./release.mjs";
 
 const env = { GITHUB_REF: "refs/heads/master", GITHUB_EVENT_NAME: "push", GITHUB_RUN_NUMBER: "42", GITHUB_RUN_ATTEMPT: "2" };
 test("stable tags must match the shared version; dev runs and retries have unique versions", () => {
@@ -38,6 +38,26 @@ test("both kinds of Mac take the universal archive, and Linux the package it was
   assert.match(platforms["linux-aarch64"].url, /_aarch64.AppImage$/);
   assert.match(platforms["linux-aarch64-deb"].url, /_arm64.deb$/);
 });
+test("the Windows ARM64 offline package requests a native runtime on an x64 runner", () => {
+  const config = offlineConfig({ VSCMD_ARG_TGT_ARCH: "arm64" }, "x64");
+  assert.deepEqual(config, offlineConfig({}, "arm64"));
+  assert.equal(config.bundle.createUpdaterArtifacts, false);
+  assert.equal(config.bundle.windows.webviewInstallMode.type, "skip");
+  assert.equal(config.bundle.windows.nsis.installerHooks, "windows/offline-arm64.nsh");
+  assert.match(config.build.beforeBundleCommand, /webview2-arm64\.ps1$/);
+});
+
+test("x64 and x86 offline builds still use Tauri on any host", () => {
+  for (const target of ["x64", "x86"]) {
+    assert.deepEqual(offlineConfig({ VSCMD_ARG_TGT_ARCH: target }, "arm64"), {
+      bundle: {
+        createUpdaterArtifacts: false,
+        windows: { webviewInstallMode: { type: "offlineInstaller", silent: true } },
+      },
+    });
+  }
+});
+
 test("the unsigned offline installers with WebView2 inside stay out of the feed", () => {
   const offline = ["x64", "arm64", "x86"].map((arch) => `Ommesh_0.2.0_${arch}-offline-setup.exe`);
   assert.deepEqual(makeManifest({ ...options, files: [...offline, ...files] }), makeManifest(options));

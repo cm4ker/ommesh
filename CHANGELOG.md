@@ -40,6 +40,9 @@
 - In the console, the Up and Down arrow keys now move through the command suggestions above the field instead of clearing what you typed, and Enter or Tab puts the chosen command into the field. Escape clears the choice or hides the suggestions, while Up and Down on an empty field (or with no suggestions up) still step through commands you already sent.
 - A node's Route sheet now includes a **Way back** section with **Renew the way back** (disabled with a sign-in hint until you sign in), so you no longer have to wait for a console command to time out to make a repeater relearn its return path (#190). On a node's readings (Battery & sensors, Statistics, and sensor Readings), the Refresh row now shows a live countdown (or queued state) beside the button while waiting for a reply and the time of the last answer once received, on both web/desktop and Android.
 
+### Windows
+- The offline ARM64 installer now includes the ARM64 version of WebView2 for computers without a runtime or an internet connection.
+
 ### Fixes
 - On Android (Ommesh Native), panning the map, dragging the node sheet, and keeping the Network tab open with large node tables are now smooth and no longer burn CPU/GPU while idle: contact timestamps and map projections are computed once instead of crossing FFI hundreds of times per frame, dragging the sheet no longer recomposes the screen or redraws the map, and the self-radio pulse draws without triggering continuous 60 FPS offscreen layers.
 - P2P mini-apps (Chess, Checkers, Battleship) and other MCEP extensions now work again with `ommesh-fw` builds that dropped the legacy `-rs` suffix from their firmware version string, across web, desktop, iOS, and Android.

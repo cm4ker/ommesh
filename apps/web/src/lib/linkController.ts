@@ -58,6 +58,8 @@ const RETRY_MAX_MS = 30_000;
 const OFF_RETRY_MS = 2_000;
 
 export interface LinkControllerCallbacks {
+  /** A same-key slot that onReady will retire when this connection succeeds. */
+  historyOwner?: (key: string) => MeshSession | undefined;
   /** Called as soon as the session becomes usable (`RESP_SELF_INFO` received). */
   onReady?: (remembered: RememberedLink) => void;
   /** Called when the controller disconnects explicitly. */
@@ -226,7 +228,7 @@ export class LinkController {
           };
           this.set({ phase: "connected", error: null, retrying: false, attempt: 0, dropped: false });
           this.callbacks.onReady?.(remembered);
-        });
+        }, (key) => gen === this.generation ? this.callbacks.historyOwner?.(key) : undefined);
         return;
       } catch (error) {
         if (gen !== this.generation || usable) return;
@@ -340,7 +342,7 @@ export class LinkController {
         this.set({ phase: "connected", retrying: false, attempt: 0, error: null, dropped: false });
         const snap = this.snapshotRemembered();
         if (snap) this.callbacks.onReady?.(snap);
-      });
+      }, (key) => gen === this.generation ? this.callbacks.historyOwner?.(key) : undefined);
     } catch (error) {
       if (gen !== this.generation || usable) return;
       const message = errorText(error);

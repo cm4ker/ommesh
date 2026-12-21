@@ -1611,7 +1611,7 @@ export class MeshSession {
   private receivedListeners = new Set<(message: MessageRecord) => void>();
   private client: MeshCoreClient | null = null;
   private readonly appName: string;
-  private readonly storage: SessionStorage | null;
+  private storage: SessionStorage | null;
   private readonly now: () => number;
   private readonly replyWait: (estimateMs: number) => number;
   private readonly trace: SessionOptions["trace"];
@@ -1980,7 +1980,11 @@ export class MeshSession {
    * been read. `onReady` is called earlier, once the link is usable and the
    * status is `ready`; a failure after it closes the link like a drop.
    */
-  async connect(transport: Transport, onReady?: () => void): Promise<void> {
+  async connect(
+    transport: Transport,
+    onReady?: () => void,
+    historyOwner?: (key: string) => MeshSession | undefined,
+  ): Promise<void> {
     if (this.client) await this.disconnect();
     // What changed since the link dropped (a message queued meanwhile) is
     // saved before the history is read back from the storage.
@@ -2076,6 +2080,29 @@ export class MeshSession {
         const stored = await this.readHistory(key);
         persisted = stored && held ? mergeHistory(stored, held.history) : (stored ?? held?.history ?? null);
       }
+      // The clock is the last fallible handshake step. Do not start a debounced
+      // save of a stale read, or retire the working link, until it succeeds.
+      await this.syncClock();
+      if (this.client !== client || client.isClosed) throw new Error("not connected");
+      const previous = historyOwner?.(key);
+      if (previous && previous !== this && previous.state.self?.key === key) {
+        // Transfer synchronously up to onReady, which disposes the old slot.
+        // Its live history may be newer than IndexedDB even after a failed save.
+        const live = historyOf(previous.state);
+        if (previous.unreadHistory === key) {
+          persisted = persisted ? mergeHistory(persisted, live) : live;
+        } else {
+          persisted = live;
+          this.unreadHistory = null;
+        }
+        // A write already in progress must finish before our first write. A
+        // later disconnect, save timer or read retry must not write over us.
+        previous.storage = null;
+        previous.stopHistoryRetry();
+        if (previous.saveTimer) clearTimeout(previous.saveTimer);
+        previous.saveTimer = null;
+        this.saveChain = Promise.allSettled([this.saveChain, previous.saveChain]).then(() => undefined);
+      }
       this.held = null;
       if (this.unreadHistory === key) this.readHistoryLater(key);
       else this.stopHistoryRetry();
@@ -2094,7 +2121,6 @@ export class MeshSession {
       const extLabel = mcrs ? `, ${mcrs.version >= 4 ? "MCEP" : "MCRS"} v${mcrs.version}` : "";
       this.log("link", `connected to ${self.name} (${device.firmwareVersion}${extLabel})`);
 
-      await this.syncClock();
       // Ready once the radio has answered and its history is back: the link is
       // usable from here. What follows only catches up, and over BLE it is slow,
       // paced by the firmware at a frame per 60 ms or more: a hundred contacts

@@ -48,6 +48,7 @@
 
 ### Fixes
 - On Android (Ommesh Native), panning the map, dragging the node sheet, and keeping the Network tab open with large node tables are now smooth and no longer burn CPU/GPU while idle: contact timestamps and map projections are computed once instead of crossing FFI hundreds of times per frame, dragging the sheet no longer recomposes the screen or redraws the map, and the self-radio pulse draws without triggering continuous 60 FPS offscreen layers.
+- Switching to a different connection for the same radio keeps recent messages and route settings even when a save is still running.
 - P2P mini-apps (Chess, Checkers, Battleship) and other MCEP extensions now work again with `ommesh-fw` builds that dropped the legacy `-rs` suffix from their firmware version string, across web, desktop, iOS, and Android.
 - Desktop waits for background radios before installing updates, saves all open sessions and keeps their startup order.
 - On Android (Ommesh Native), repeated deliveries of the same incoming direct, room, or channel message — such as automatic retries when an acknowledgement is lost, or replays from the phone's BLE relay after a reconnect — no longer create duplicate rows or extra unread counts in chat, while distinct messages with identical text and different timestamps or senders are still kept (#161).

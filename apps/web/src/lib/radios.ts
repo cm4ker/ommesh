@@ -189,8 +189,12 @@ function persistActiveRadios(): void {
   else writeSetting(ACTIVE_KEY, null);
 }
 
+function slotWithKey(incomingSlot: RadioSlot, radioKey: string): RadioSlot | undefined {
+  return slots.find((s) => s.id !== incomingSlot.id && s.session.getState().self?.key === radioKey);
+}
+
 function handleRadioKeyConflict(incomingSlot: RadioSlot, radioKey: string): void {
-  const existing = slots.find((s) => s.id !== incomingSlot.id && s.session.getState().self?.key === radioKey);
+  const existing = slotWithKey(incomingSlot, radioKey);
   if (!existing) return;
   // Handover: close the old slot for the same physical radio so two sessions never share one IndexedDB key.
   const index = slots.indexOf(existing);
@@ -199,6 +203,11 @@ function handleRadioKeyConflict(incomingSlot: RadioSlot, radioKey: string): void
   existing.link.dispose();
   void existing.session.disconnect().catch(() => undefined);
   releaseRadioSession(existing.session);
+  if (existing.id === activeSlotId && slots.includes(incomingSlot)) {
+    // Background reconnect replaced the selected slot. Keep its chats on screen.
+    activeSlotId = incomingSlot.id;
+    setActiveSession(incomingSlot.session);
+  }
 }
 
 function createSlot(existingSession?: MeshSession, isAdd = false): RadioSlot {
@@ -207,6 +216,7 @@ function createSlot(existingSession?: MeshSession, isAdd = false): RadioSlot {
   let slot!: RadioSlot;
 
   const link = new LinkController(sess, {
+    historyOwner: (key) => slotWithKey(slot, key)?.session,
     onReady: (remembered) => {
       const radioKey = sess.getState().self?.key;
       if (isAdd && addSlot === slot) {

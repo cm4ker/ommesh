@@ -133,10 +133,10 @@ export function App() {
             ...notice,
             title: prefixedTitle(slot, notice.title),
             tag: scopedNoticeTag(slot, notice.tag),
-          }),
+          }, slot.link.getState().target?.device?.id),
         withdraw: (tag) => {
           void withdraw(tag);
-          void withdraw(`r:${slot.id}|${tag}`);
+          void withdraw(`r:${slot.id}|${tag}`, slot.link.getState().target?.device?.id);
         },
       });
       const stopReceived = slot.session.onReceived((message) => announcer.received(message));
@@ -156,7 +156,7 @@ export function App() {
           tag: scopedNoticeTag(slot, `n:${contact.key}`),
           kind: "nodes",
           face: { name, type: contact.type },
-        });
+        }, slot.link.getState().target?.device?.id);
       });
 
       const stopCore = startCoreWatch(

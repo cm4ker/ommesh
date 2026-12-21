@@ -172,8 +172,20 @@ export interface Card {
   chat: boolean;
 }
 
+// The page and the iOS background relay must replace and remove the same
+// notice. A slot number can change, while CoreBluetooth keeps its UUID.
+function iosTarget(tag: string, deviceId?: string) {
+  if (!deviceId || nativePlatform() !== "ios" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(deviceId)) return null;
+  const id = deviceId.toUpperCase();
+  const end = tag.startsWith("r:") ? tag.indexOf("|") : -1;
+  const plain = end > 2 ? tag.slice(end + 1) : tag;
+  return { id, plain, tag: "r:" + id + "|" + plain };
+}
+
 /** The caller checks preferences and whether what it announces is already on screen. */
-export async function notify(notice: Notice): Promise<void> {
+export async function notify(notice: Notice, deviceId?: string): Promise<void> {
+  const owner = iosTarget(notice.tag, deviceId);
+  if (owner) notice = { ...notice, tag: owner.tag };
   const prefs = getNoticePrefs();
   // A quiet notice plays nothing, whichever signal the reader picked.
   const signal = notice.silent ? "none" : noticeSignal(prefs, notice);
@@ -191,11 +203,11 @@ export async function notify(notice: Notice): Promise<void> {
       return;
     }
   }
-  await system(notice, prefs);
+  await system(notice, prefs, owner);
 }
 
 /** A notice the system draws. */
-async function system(notice: Notice, prefs: NoticePrefs): Promise<void> {
+async function system(notice: Notice, prefs: NoticePrefs, owner: ReturnType<typeof iosTarget>): Promise<void> {
   const { title, body, tag } = notice;
   switch (shell()) {
     case "tauri": {
@@ -214,7 +226,7 @@ async function system(notice: Notice, prefs: NoticePrefs): Promise<void> {
         return;
       }
       // One notice per news: the radio core's for the same news waits no more.
-      await coreAnnounced(tag).catch(() => undefined);
+      await coreAnnounced(owner?.plain ?? tag, owner?.id).catch(() => undefined);
       return;
     }
     default: {
@@ -253,7 +265,9 @@ function nativeNotice(notice: Notice, prefs: NoticePrefs): NativeNotice {
 }
 
 /** Takes back the notice out with this tag, if there is one: what it said has been read. */
-export async function withdraw(tag: string): Promise<void> {
+export async function withdraw(tag: string, deviceId?: string): Promise<void> {
+  const owner = iosTarget(tag, deviceId);
+  if (owner && owner.tag !== tag) withdrawBanner(owner.tag);
   withdrawBanner(tag);
   switch (shell()) {
     case "tauri":
@@ -266,7 +280,9 @@ export async function withdraw(tag: string): Promise<void> {
           await withNotices((n) => n.cancel({ id: noticeId(tag) }));
         } else {
           const { LocalNotifications: api } = await localNotifications();
-          await api.removeDeliveredNotificationsById({ ids: [noticeId(tag)] });
+          const ids = [noticeId(tag)];
+          if (owner && owner.tag !== tag) ids.push(noticeId(owner.tag));
+          await api.removeDeliveredNotificationsById({ ids });
         }
       } catch (error) {
         console.warn("Could not withdraw notification", error);

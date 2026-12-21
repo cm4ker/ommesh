@@ -183,8 +183,23 @@ final class MeshRelay: NSObject {
         }
     }
 
-    private func notificationIdentifier(for slot: RadioSlot, baseId: Int) -> Int {
-        guard slots.count > 1 else { return baseId }
+    private func notificationTag(for slot: RadioSlot, tag: String) -> String {
+        "r:\(slot.id.uuidString)|\(tag)"
+    }
+
+    // Same UTF-16 FNV-1a as noticeId() in the page, including for a single radio.
+    private func notificationIdentifier(_ tag: String) -> Int {
+        var hash: UInt32 = 2166136261
+        for unit in tag.utf16 {
+            hash ^= UInt32(unit)
+            hash = hash &* 16777619
+        }
+        let id = hash & 0x7fffffff
+        return Int(id == 0 ? 1 : id)
+    }
+
+    // Also remove notices still in Notification Center from older releases.
+    private func legacyNotificationIdentifier(for slot: RadioSlot, baseId: Int) -> Int {
         var hash: UInt32 = 2166136261
         for byte in slot.id.uuidString.utf8 {
             hash ^= UInt32(byte)
@@ -215,15 +230,17 @@ final class MeshRelay: NSObject {
                 // A burst of news rings with its first notice only.
                 let sound = notice.silent ? nil : notice.sound
                 let title = (slots.count > 1 && !slot.name.isEmpty) ? "\(slot.name) · \(notice.title)" : notice.title
-                let id = notificationIdentifier(for: slot, baseId: Int(notice.id))
-                let tag = slots.count > 1 ? "r:\(slot.id.uuidString)|\(notice.tag)" : notice.tag
+                let tag = notificationTag(for: slot, tag: notice.tag)
+                let id = notificationIdentifier(tag)
                 let shown = PageNotice(id: id, tag: tag, title: title, body: notice.body, sound: sound, quiet: notice.quiet)
                 MeshWatch.show(shown) { error in
                     if let error { NSLog("MeshRelay: a notice was not shown: %@", error.localizedDescription) }
                 }
-            case let .withdraw(_, id):
+            case let .withdraw(tag, id):
                 let center = UNUserNotificationCenter.current()
-                let ids = [String(id), String(notificationIdentifier(for: slot, baseId: Int(id)))]
+                let current = notificationIdentifier(notificationTag(for: slot, tag: tag))
+                let legacy = legacyNotificationIdentifier(for: slot, baseId: Int(id))
+                let ids = [String(current), String(id), String(legacy)]
                 center.removePendingNotificationRequests(withIdentifiers: ids)
                 center.removeDeliveredNotifications(withIdentifiers: ids)
             case .surveyChanged:

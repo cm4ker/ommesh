@@ -219,3 +219,33 @@ test("on Android a chat's own sound has a channel beside its kind's, named after
   assert.equal(told.length, 1);
   assert.deepEqual((told[0]?.options as { wanted: unknown[] }).wanted.slice(4), [{ kind: "chats", sound: "signal_roger.wav", label: t("radio.signals.roger") }]);
 });
+
+test("iOS keeps the same notice across slot changes and acknowledges only its radio", async () => {
+  const deviceId = "01234567-89ab-cdef-0123-456789abcdef";
+  const tag = "r:" + deviceId.toUpperCase() + "|" + channelMessage.tag;
+  await notify(channelMessage, deviceId);
+  await notify({ ...channelMessage, tag: "r:slot2|" + channelMessage.tag }, deviceId);
+  const notices = calls.filter((c) => c.method === "post").map((c) => c.options as NativeNotice);
+  assert.deepEqual(notices.map((n) => [n.id, n.tag]), [[noticeId(tag), tag], [noticeId(tag), tag]]);
+  assert.deepEqual(calls.filter((c) => c.method === "announced").map((c) => c.options), [
+    { tag: channelMessage.tag, deviceId: deviceId.toUpperCase() },
+    { tag: channelMessage.tag, deviceId: deviceId.toUpperCase() },
+  ]);
+  await withdraw("r:slot1|" + channelMessage.tag, deviceId);
+  const removal = calls.at(-1)?.options as { ids: number[] };
+  assert.ok(removal.ids.includes(noticeId(tag)));
+});
+
+test("iOS does not replace another radio's notice for the same conversation", async () => {
+  const first = "01234567-89AB-CDEF-0123-456789ABCDEF";
+  const second = "11234567-89AB-CDEF-0123-456789ABCDEF";
+  await notify(channelMessage, first);
+  await notify(channelMessage, second);
+  const posts = calls.filter((c) => c.method === "post").map((c) => c.options as NativeNotice);
+  assert.equal(posts.length, 2);
+  assert.notEqual(posts[0]!.id, posts[1]!.id);
+  await withdraw(channelMessage.tag, first);
+  const removal = calls.at(-1)?.options as { ids: number[] };
+  assert.ok(removal.ids.includes(posts[0]!.id));
+  assert.ok(!removal.ids.includes(posts[1]!.id));
+});

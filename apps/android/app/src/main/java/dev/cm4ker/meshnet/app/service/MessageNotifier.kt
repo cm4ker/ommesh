@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -675,14 +676,33 @@ object MessageNotifier {
         true
     }.getOrDefault(false)
 
-    /** Opens Android's per-app notification settings screen. */
-    fun openSystemNotificationSettings(context: Context): Boolean = runCatching {
-        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    /** Android 7 only offers app details. Some newer phones also hide the notification page. */
+    fun openSystemNotificationSettings(context: Context): Boolean {
+        val pkg = context.packageName
+        val notifications: (() -> Unit)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            {
+                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        } else null
+        return openAppSettings(notifications) {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    internal fun openAppSettings(notifications: (() -> Unit)?, details: () -> Unit): Boolean {
+        fun tryOpen(launch: () -> Unit): Boolean = try {
+            launch()
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        return (notifications != null && tryOpen(notifications)) || tryOpen(details)
+    }
 
     // ---- Internal channel & builder helpers ----
 

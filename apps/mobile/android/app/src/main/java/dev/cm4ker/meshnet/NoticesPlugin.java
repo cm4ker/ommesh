@@ -3,6 +3,7 @@ package dev.cm4ker.meshnet;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -97,11 +98,31 @@ public class NoticesPlugin extends Plugin {
 
     @PluginMethod
     public void openSettings(PluginCall call) {
-        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(intent);
-        call.resolve();
+        Context context = getContext();
+        String pkg = context.getPackageName();
+        Runnable notifications = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notifications = () -> context.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+        Runnable details = () -> context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", pkg, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        if (openAppSettings(notifications, details)) call.resolve();
+        else call.reject("Android could not open this app's settings.");
+    }
+
+    // Android 7 has no notification page. Some newer phones do not expose it either.
+    static boolean openAppSettings(Runnable notifications, Runnable details) {
+        return (notifications != null && tryOpen(notifications)) || tryOpen(details);
+    }
+
+    private static boolean tryOpen(Runnable launch) {
+        try {
+            launch.run();
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
     }
 
     /**

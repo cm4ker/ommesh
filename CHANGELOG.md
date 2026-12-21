@@ -13,6 +13,9 @@
 - Connected the Mini-App Store to the hosted `ommesh-miniapps` catalog (`catalog.json` on GitHub Pages) with offline fallback, SHA-256 package integrity verification, one-tap install of newly published mini-apps, and in-place updates preserving saved games, chats, and peer grants without updating Ommesh itself.
 - Adapted mini-apps for phones and soft keyboards (full-height mobile view, iOS/Android keyboard height & focus bridging, safe-area insets, no iOS input auto-zoom, native bottom-sheet contact picker without unwanted keyboard popup), fixed `<Dialog>` collapsing on iOS under `.keyboard-follows`, removed the `Sandbox` badge from the mini-app header, and added full `@ommesh/miniapp-sdk` documentation and an interactive Methods Portal (`docs/miniapp-sdk-portal.html`).
 
+### Android
+- On Android 7 and phones without a separate notification settings page, the notification settings button now opens the app details page.
+
 ### Chats
 - Incoming split messages (`(1/N)…(N/N)`) are now reassembled into one bubble in the right order across web, desktop, and Android Native (#128): while parts are still arriving, the bubble shows a segmented progress bar and inline placeholders for missing chunks, then collapses into one clean message with per-part routes and SNR in **How it travelled**. Outgoing split messages carry a short invisible group marker so back-to-back interleaved messages from the same sender stay separate while remaining readable on other MeshCore clients.
 - Reading a long message now clears its folded parts on Android. Unread badges and the unread divider count each assembled message once across clients (#208).

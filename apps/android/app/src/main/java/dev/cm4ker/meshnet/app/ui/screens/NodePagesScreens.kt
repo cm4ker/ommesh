@@ -288,7 +288,8 @@ object NodeAdminHelpers {
         val amps = onChannel("current") ?: return ch
         // Both voltage endpoints matter for negative current and for changes in direction.
         val bounds = doubleArrayOf(volts.min * amps.min, volts.min * amps.max, volts.max * amps.min, volts.max * amps.max)
-        return ch.copy(min = bounds.min(), max = bounds.max(), avg = volts.avg * amps.avg)
+        fun norm(v: Double) = if (v == 0.0) 0.0 else v
+        return ch.copy(min = norm(bounds.min()), max = norm(bounds.max()), avg = norm(volts.avg * amps.avg))
     }
 
     fun summarizeSeries(

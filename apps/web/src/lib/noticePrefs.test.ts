@@ -77,6 +77,8 @@ test("one sound from an earlier build becomes each kind's, and what else was sto
 test("a chat's own sound wins over its kind's; a node's and the notice about several chats ring with their kind's", () => {
   const p = prefs({ sounds: { direct: "chirp", chats: "hop", nodes: "sonar", apps: "hop" }, chatSound: { "ch:0": "roger", [`c:${BOB}`]: "none" }, appSound: { "256": "sonar" } });
   assert.equal(noticeSignal(p, { tag: "c:ch:0", kind: "chats" }), "roger");
+  assert.equal(noticeSignal(p, { tag: "r:first|c:ch:0", kind: "chats" }), "roger");
+  assert.equal(noticeSignal(p, { tag: "r:first|c:c:" + BOB, kind: "direct" }), "none");
   assert.equal(noticeSignal(p, { tag: "c:ch:1", kind: "chats" }), "hop");
   assert.equal(noticeSignal(p, { tag: `c:c:${BOB}`, kind: "direct" }), "none", "a chat of its own may be quiet");
   assert.equal(noticeSignal(p, { tag: `c:c:${ROOM}`, kind: "chats" }), "hop");

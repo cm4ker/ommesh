@@ -25,6 +25,7 @@
 import { useSyncExternalStore } from "react";
 import { AdvType, type MessageRecord, type SessionState } from "@meshnet/meshcore";
 import { t, type Key } from "../i18n/index.js";
+import { noticeTarget } from "./noticeTag.js";
 import { readSetting, writeSetting } from "./storage.js";
 
 /** What a notice is about, which on Android is its channel: the reader sets each one's sound in the system. */
@@ -298,13 +299,14 @@ export function anyMessageWanted(p: NoticePrefs): boolean {
 
 /** The sound a notice rings with: its chat's or app's own, or its kind's. The notice about several chats is one of channels and rooms. */
 export function noticeSignal(p: NoticePrefs, notice: { tag: string; kind: NoticeKind }): Signal {
-  if (notice.tag.startsWith("app:")) {
-    const rest = notice.tag.slice(4);
+  const { tag } = noticeTarget(notice.tag);
+  if (tag.startsWith("app:")) {
+    const rest = tag.slice(4);
     const colon = rest.indexOf(":");
     const appKey = colon >= 0 ? rest.slice(0, colon) : rest;
     if (appKey && p.appSound[appKey]) return p.appSound[appKey];
   }
-  const conversation = notice.tag.startsWith("c:") ? notice.tag.slice(2) : "";
+  const conversation = tag.startsWith("c:") ? tag.slice(2) : "";
   return (conversation ? p.chatSound[conversation] : undefined) ?? p.sounds[notice.kind];
 }
 

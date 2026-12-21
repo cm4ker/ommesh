@@ -40,6 +40,7 @@ import { chime, signalFile } from "./chime.js";
 import { withNotices, withWatch, type NativeNotice } from "./nativeNotices.js";
 import { avatarPng } from "./noticeAvatar.js";
 import { anyMessageWanted, getNoticePrefs, kindSounds, noticeSignal, SIGNALS, type NoticePrefs } from "./noticePrefs.js";
+import { noticeConversation } from "./noticeTag.js";
 import { nativePlatform, shell } from "./platform.js";
 import { coreAnnounced } from "./relay.js";
 import { t } from "../i18n/index.js";
@@ -192,7 +193,7 @@ export async function notify(notice: Notice, deviceId?: string): Promise<void> {
   if (prefs.shownBy === "app") {
     if (notice.quiet && (shell() === "tauri" || pageOnScreen())) return;
     if (shell() === "tauri") {
-      const card: Card = { tag: notice.tag, title: notice.title, body: notice.body, face: notice.face ?? null, chat: notice.tag.startsWith("c:") && notice.tag !== "c:" };
+      const card: Card = { tag: notice.tag, title: notice.title, body: notice.body, face: notice.face ?? null, chat: noticeConversation(notice.tag) !== null };
       await invoke("notice_card", { card, corner: prefs.corner, signal }).catch(() => undefined);
       return;
     }

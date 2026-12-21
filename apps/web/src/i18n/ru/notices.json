@@ -4,6 +4,8 @@
   "newRoom": "Новая комната: {name}",
   "newSensor": "Новый датчик: {name}",
   "newNode": "Новый узел: {name}",
+  "radioUnavailable": "Радио, на которое пришло уведомление, недоступно.",
+  "replyDraft": "Радио отключено. Ответ сохранён в черновиках исходного чата.",
   "heardFirst": "Слышно впервые.",
   "heardFirstAt": "Слышно впервые: {distance}, {direction}.",
   "unknown": "Неизвестный {prefix}",

@@ -35,6 +35,17 @@ export function unreadSplit(state: SessionState): UnreadSplit {
   return split;
 }
 
+/** Each radio has its own channel numbers and contact types. */
+export function trayUnread(states: readonly SessionState[]): UnreadSplit {
+  const total = { direct: 0, chats: 0 };
+  for (const state of states) {
+    const { direct, chats } = unreadSplit(state);
+    total.direct += direct;
+    total.chats += chats;
+  }
+  return total;
+}
+
 /** The tooltip's count after the app's name: "2 from people, 5 in chats". */
 export function unreadDetail({ direct, chats }: UnreadSplit): string {
   if (direct && chats) return t("notices.tray.both", { people: direct, chats });
@@ -125,12 +136,13 @@ function quietPicked(id: string): void {
  * the radio's name (which titles the window too), and the tray's words with the
  * language, in the desktop shell only.
  */
-export function startTray(state: () => SessionState, subscribe: (listener: () => void) => () => void): () => void {
+export function startTray(states: () => readonly SessionState[], subscribe: (listener: () => void) => () => void): () => void {
   if (shell() !== "tauri") return () => undefined;
   let told = "";
   const update = () => {
-    const split = unreadSplit(state());
-    const radio = state().self?.name ?? null;
+    const all = states();
+    const split = trayUnread(all);
+    const radio = all.length === 1 ? all[0]?.self?.name ?? null : null;
     const key = `${split.direct}/${split.chats}/${language()}/${radio}`;
     if (key === told) return;
     told = key;

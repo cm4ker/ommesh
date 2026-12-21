@@ -4,6 +4,8 @@
   "newRoom": "New room: {name}",
   "newSensor": "New sensor: {name}",
   "newNode": "New node: {name}",
+  "radioUnavailable": "The radio for this notification is unavailable.",
+  "replyDraft": "Radio disconnected. Your reply is saved as a draft in the original chat.",
   "heardFirst": "Heard for the first time.",
   "heardFirstAt": "Heard for the first time, {distance} {direction}.",
   "unknown": "Unknown {prefix}",

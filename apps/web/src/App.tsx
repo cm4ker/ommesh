@@ -15,7 +15,9 @@ import { getNoticePrefs, messageWanted, nodeWanted, subscribeNoticePrefs } from 
 import { noteUnread } from "./lib/firstUnread.js";
 import { quietAt, ringsThrough, startQuiet } from "./lib/quiet.js";
 import { askPermissionOnce, notify, onCardAction, onNotificationClick, pageOnScreen, tellChannels, withdraw } from "./lib/notify.js";
-import { quickReply } from "./lib/quickReply.js";
+import { actOnCard } from "./lib/quickReply.js";
+import { noticeTarget, radioNoticeTag } from "./lib/noticeTag.js";
+import { isTauri } from "./lib/platform.js";
 import { toast } from "./lib/toast.js";
 import { session, useSelector } from "./lib/session.js";
 import {
@@ -61,6 +63,8 @@ function discoveredBody(state: SessionState, contact: ContactRecord): string {
 }
 
 function scopedNoticeTag(slot: RadioSlot, tag: string): string {
+  const key = slot.session.getState().self?.key;
+  if (key && isTauri()) return radioNoticeTag(key, tag);
   return getSlots().length > 1 ? `r:${slot.id}|${tag}` : tag;
 }
 
@@ -68,15 +72,6 @@ function prefixedTitle(slot: RadioSlot, title: string): string {
   if (getSlots().length <= 1) return title;
   const radioName = slot.session.getState().self?.name;
   return radioName ? `${radioName} · ${title}` : title;
-}
-
-/** Strips an optional `r:<slotOrRadioId>|` prefix and switches to that radio slot if present. */
-function unwrapRadioTag(rawTag: string): string {
-  if (!rawTag.startsWith("r:")) return rawTag;
-  const sep = rawTag.indexOf("|");
-  if (sep <= 2) return rawTag;
-  switchToRadioMatch(rawTag.slice(2, sep));
-  return rawTag.slice(sep + 1);
 }
 
 export function App() {
@@ -135,6 +130,8 @@ export function App() {
             tag: scopedNoticeTag(slot, notice.tag),
           }, slot.link.getState().target?.device?.id),
         withdraw: (tag) => {
+          const key = slot.session.getState().self?.key;
+          if (key && isTauri()) void withdraw(radioNoticeTag(key, tag));
           void withdraw(tag);
           void withdraw(`r:${slot.id}|${tag}`, slot.link.getState().target?.device?.id);
         },
@@ -205,7 +202,7 @@ export function App() {
   useEffect(() => startQuiet(), []);
 
   // The desktop's tray icon shows whether anything is unread, and from whom.
-  useEffect(() => startTray(() => session.getState(), (listener) => session.subscribe(listener)), []);
+  useEffect(() => startTray(() => getSlots().map((slot) => slot.session.getState()), subscribeRadios), []);
 
   // The tidy-up rule, when it is on for the radio: it runs while the radio is connected, whatever is on screen.
   useEffect(() => startTidyRule(), []);
@@ -223,7 +220,11 @@ export function App() {
   // A click on a notice switches to its radio (if multi-radio) and opens what it was about.
   useEffect(() => {
     onNotificationClick((rawTag) => {
-      const tag = unwrapRadioTag(rawTag);
+      const { radio, tag } = noticeTarget(rawTag);
+      if (radio && !switchToRadioMatch(radio)) {
+        toast(t("notices.radioUnavailable"), "error");
+        return;
+      }
       if (tag === ALL_CHATS) openConversation(null);
       else if (tag.startsWith("c:")) openConversation(tag.slice(2));
       else if (tag.startsWith("n:")) openProfile(tag.slice(2), true);
@@ -243,10 +244,10 @@ export function App() {
   useEffect(
     () =>
       onCardAction((act) => {
-        const tag = unwrapRadioTag(act.tag);
-        const conversation = tag.slice(2);
-        if (act.action === "read") session.markRead(conversation);
-        else quickReply(conversation, act.text).catch((error: Error) => toast(errorText(error), "error"));
+        void actOnCard(act, getSlots().map((slot) => slot.session)).then((result) => {
+          if (result === "draft") toast(t("notices.replyDraft"));
+          if (result === "unavailable") toast(t("notices.radioUnavailable"), "error");
+        }).catch((error: Error) => toast(errorText(error), "error"));
       }),
     [],
   );

@@ -38,15 +38,7 @@ public class MeshRelayService extends Service {
     /** The channel of the notice from when it only showed while the radio was shared. */
     private static final String OLD_CHANNEL = "relay";
     private static final int NOTICE_ID = 0x4d52;
-    private static final String EXTRA_NAME = "name";
-    private static final String EXTRA_UP = "up";
-    private static final String EXTRA_SHARING = "sharing";
-    private static final String EXTRA_COMPUTER = "computer";
-    private static final String EXTRA_SURVEY = "survey";
-    private static final String EXTRA_SURVEY_TITLE = "surveyTitle";
-    private static final String EXTRA_SURVEY_TEXT = "surveyText";
-    private static final String EXTRA_SURVEY_SINCE = "surveySince";
-    private static final String EXTRA_SURVEY_POINTS = "surveyPoints";
+    private static final NoticeState link = new NoticeState();
 
     /** A coverage survey running, as its notice says it: the radio core's title and line, and when it began (ms). */
     static final class Survey {
@@ -81,18 +73,46 @@ public class MeshRelayService extends Service {
         }
     }
 
-    static void start(Context context, State state) {
-        Intent intent = new Intent(context, MeshRelayService.class)
-            .putExtra(EXTRA_NAME, state.name)
-            .putExtra(EXTRA_UP, state.up)
-            .putExtra(EXTRA_SHARING, state.sharing)
-            .putExtra(EXTRA_COMPUTER, state.computer)
-            .putExtra(EXTRA_SURVEY, state.survey != null);
-        if (state.survey != null) {
-            intent.putExtra(EXTRA_SURVEY_TITLE, state.survey.title).putExtra(EXTRA_SURVEY_TEXT, state.survey.text).putExtra(EXTRA_SURVEY_SINCE, state.survey.since).putExtra(EXTRA_SURVEY_POINTS, state.survey.points);
+    // The relay and this non-sticky service run on the same main looper. Keep
+    // the latest line while Android starts the service. A regular notify()
+    // before startForeground succeeds would create a separate, stale notice.
+    static final class NoticeState {
+        private State latest;
+        private boolean foreground;
+
+        void requested(State state) {
+            latest = state;
         }
+
+        State current() {
+            return latest;
+        }
+
+        boolean update(State state) {
+            if (latest == null) return false;
+            latest = state;
+            return foreground;
+        }
+
+        void promoted() {
+            foreground = true;
+        }
+
+        void destroyed() {
+            // A new start may already be queued behind the service being destroyed.
+            foreground = false;
+        }
+
+        void stop() {
+            foreground = false;
+            latest = null;
+        }
+    }
+
+    static void start(Context context, State state) {
         try {
-            ContextCompat.startForegroundService(context, intent);
+            ContextCompat.startForegroundService(context, new Intent(context, MeshRelayService.class));
+            link.requested(state);
         } catch (RuntimeException e) {
             // Refused from the background (Android 12 and later): the link still works while the app is open.
             Log.w(TAG, "the background service did not start", e);
@@ -101,27 +121,24 @@ public class MeshRelayService extends Service {
 
     /** A new line in the notice, when the radio or a computer comes or goes. */
     static void update(Context context, State state) {
+        if (!link.update(state)) return;
         NotificationManager notices = context.getSystemService(NotificationManager.class);
         if (notices != null && notices.areNotificationsEnabled()) notices.notify(NOTICE_ID, notice(context, state));
     }
 
     static void stop(Context context) {
+        link.stop();
         context.stopService(new Intent(context, MeshRelayService.class));
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        State state = intent == null
-            ? new State(null, false, false, false, null)
-            : new State(
-                intent.getStringExtra(EXTRA_NAME),
-                intent.getBooleanExtra(EXTRA_UP, false),
-                intent.getBooleanExtra(EXTRA_SHARING, false),
-                intent.getBooleanExtra(EXTRA_COMPUTER, false),
-                intent.getBooleanExtra(EXTRA_SURVEY, false)
-                    ? new Survey(intent.getStringExtra(EXTRA_SURVEY_TITLE), intent.getStringExtra(EXTRA_SURVEY_TEXT), intent.getLongExtra(EXTRA_SURVEY_SINCE, 0), intent.getIntExtra(EXTRA_SURVEY_POINTS, 0))
-                    : null
-            );
+        State state = link.current();
+        if (state == null) {
+            // The link closed before the command arrived or its process died.
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         Notification notice = notice(this, state);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -129,8 +146,10 @@ public class MeshRelayService extends Service {
             } else {
                 startForeground(NOTICE_ID, notice);
             }
+            link.promoted();
         } catch (RuntimeException e) {
             Log.w(TAG, "the background service was refused", e);
+            link.stop();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -152,6 +171,12 @@ public class MeshRelayService extends Service {
             Log.w(TAG, "the background service may not read the phone's position", e);
             return false;
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        link.destroyed();
+        super.onDestroy();
     }
 
     @Override

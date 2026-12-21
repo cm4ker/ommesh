@@ -196,7 +196,7 @@ export function ConnectorPanel({
       </div>
       <ul className="device-list">
         {radios.map(row)}
-        {radios.length === 0 ? (
+        {radios.length === 0 && !scanError ? (
           <li className="device-empty">{serial ? t("connect.list.noPorts") : looking ? t("connect.list.empty") : t("connect.scan.none")}</li>
         ) : null}
         {others.length > 0 ? (

@@ -113,6 +113,8 @@
   "permission.allowBluetooth": "Allow Bluetooth",
   "permission.openSettings": "Open app settings",
   "error.blePermission": "Bluetooth permission was not granted",
+  "error.noBleAdapter": "No Bluetooth adapter found. Connect an adapter or use USB or Wi-Fi.",
+  "error.noBleService": "The Bluetooth service is unavailable. Check the system service or use USB or Wi-Fi.",
   "error.noGatt": "this device has no GATT server",
   "error.noStreams": "the port opened without streams",
   "error.notPaired": "{name} is not paired with this computer, or no longer trusts the pairing.",

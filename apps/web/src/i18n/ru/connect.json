@@ -113,6 +113,8 @@
   "permission.allowBluetooth": "Разрешить Bluetooth",
   "permission.openSettings": "Настройки приложения",
   "error.blePermission": "Нет разрешения на Bluetooth",
+  "error.noBleAdapter": "Адаптер Bluetooth не найден. Подключите адаптер или используйте USB или Wi-Fi.",
+  "error.noBleService": "Служба Bluetooth недоступна. Проверьте её работу или используйте USB или Wi-Fi.",
   "error.noGatt": "у этого устройства нет GATT-сервера",
   "error.noStreams": "порт открылся без потоков",
   "error.notPaired": "{name}: пары с этим компьютером нет, или она больше не действует.",

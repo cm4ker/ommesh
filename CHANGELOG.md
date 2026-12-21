@@ -49,6 +49,7 @@
 - The offline ARM64 installer now includes the ARM64 version of WebView2 for computers without a runtime or an internet connection.
 
 ### Fixes
+- On Linux, Bluetooth search stays active until scanning finishes. The app explains when the adapter or Bluetooth service is unavailable.
 - On Android (Ommesh Native), panning the map, dragging the node sheet, and keeping the Network tab open with large node tables are now smooth and no longer burn CPU/GPU while idle: contact timestamps and map projections are computed once instead of crossing FFI hundreds of times per frame, dragging the sheet no longer recomposes the screen or redraws the map, and the self-radio pulse draws without triggering continuous 60 FPS offscreen layers.
 - Switching to a different connection for the same radio keeps recent messages and route settings even when a save is still running.
 - P2P mini-apps (Chess, Checkers, Battleship) and other MCEP extensions now work again with `ommesh-fw` builds that dropped the legacy `-rs` suffix from their firmware version string, across web, desktop, iOS, and Android.

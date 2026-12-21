@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
 /**
@@ -115,7 +116,9 @@ public class MeshRelayService extends Service {
             link.requested(state);
         } catch (RuntimeException e) {
             // Refused from the background (Android 12 and later): the link still works while the app is open.
+            // If the service is already promoted in the foreground, still refresh its notification.
             Log.w(TAG, "the background service did not start", e);
+            update(context, state);
         }
     }
 
@@ -136,6 +139,18 @@ public class MeshRelayService extends Service {
         State state = link.current();
         if (state == null) {
             // The link closed before the command arrived or its process died.
+            // Fulfill Android's startForegroundService() contract before stopping so API 26+ never crashes.
+            Notification fallback = notice(this, new State(null, false, false, false, null));
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTICE_ID, fallback, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                } else {
+                    startForeground(NOTICE_ID, fallback);
+                }
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "the stopping background service could not enter foreground", e);
+            }
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -150,7 +165,7 @@ public class MeshRelayService extends Service {
         } catch (RuntimeException e) {
             Log.w(TAG, "the background service was refused", e);
             link.stop();
-            stopSelf();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
         // Not restarted by Android after the process dies: the link went with it.

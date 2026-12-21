@@ -249,3 +249,32 @@ test("iOS does not replace another radio's notice for the same conversation", as
   assert.ok(removal.ids.includes(posts[0]!.id));
   assert.ok(!removal.ids.includes(posts[1]!.id));
 });
+
+test("iOS keeps per-chat custom and muted sounds when scoped to a radio deviceId", async () => {
+  const deviceId = "01234567-89ab-cdef-0123-456789abcdef";
+  setNoticePrefs({
+    sounds: { ...DEFAULT_PREFS.sounds, chats: "hop" },
+    chatSound: { "ch:1": "roger", "ch:2": "none" },
+  });
+  await settle();
+  calls.length = 0;
+
+  await notify(channelMessage, deviceId);
+  await notify({ ...channelMessage, tag: "c:ch:2" }, deviceId);
+  const posts = calls.filter((c) => c.method === "post").map((c) => c.options as NativeNotice);
+  assert.deepEqual(posts.map((n) => n.sound), ["signal_roger.wav", null]);
+
+  // In-app banner chime must also honor per-chat sound and mute.
+  setNoticePrefs({
+    shownBy: "app",
+    sounds: { ...DEFAULT_PREFS.sounds, chats: "hop" },
+    chatSound: { "ch:1": "roger", "ch:2": "none" },
+  });
+  await settle();
+  calls.length = 0;
+  await notify(channelMessage, deviceId);
+  await notify({ ...channelMessage, tag: "c:ch:2" }, deviceId);
+  await settle();
+  const chimes = calls.filter((c) => c.method === "chime").map((c) => c.options);
+  assert.deepEqual(chimes, [{ signal: "roger" }]);
+});

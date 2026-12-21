@@ -185,10 +185,10 @@ function iosTarget(tag: string, deviceId?: string) {
 /** The caller checks preferences and whether what it announces is already on screen. */
 export async function notify(notice: Notice, deviceId?: string): Promise<void> {
   const owner = iosTarget(notice.tag, deviceId);
-  if (owner) notice = { ...notice, tag: owner.tag };
   const prefs = getNoticePrefs();
-  // A quiet notice plays nothing, whichever signal the reader picked.
-  const signal = notice.silent ? "none" : noticeSignal(prefs, notice);
+  // Resolve chat/app sound using the unscoped tag so r:<UUID>|... never breaks chatSound lookups.
+  const signal = notice.silent ? "none" : noticeSignal(prefs, owner ? { ...notice, tag: owner.plain } : notice);
+  if (owner) notice = { ...notice, tag: owner.tag };
   if (prefs.shownBy === "app") {
     if (notice.quiet && (shell() === "tauri" || pageOnScreen())) return;
     if (shell() === "tauri") {
@@ -216,7 +216,7 @@ async function system(notice: Notice, prefs: NoticePrefs, owner: ReturnType<type
       return;
     }
     case "capacitor": {
-      const native = nativeNotice(notice, prefs);
+      const native = nativeNotice(notice, prefs, owner);
       try {
         await withWatch((w) => w.post(native));
         await withNotices((n) => n.post(native));
@@ -251,14 +251,14 @@ async function system(notice: Notice, prefs: NoticePrefs, owner: ReturnType<type
 }
 
 /** A notice as the phone's native side draws it. */
-function nativeNotice(notice: Notice, prefs: NoticePrefs): NativeNotice {
+function nativeNotice(notice: Notice, prefs: NoticePrefs, owner: ReturnType<typeof iosTarget>): NativeNotice {
   return {
     id: noticeId(notice.tag),
     tag: notice.tag,
     title: notice.title,
     body: notice.body,
     kind: notice.kind,
-    sound: signalFile(noticeSignal(prefs, notice)),
+    sound: signalFile(noticeSignal(prefs, owner ? { ...notice, tag: owner.plain } : notice)),
     silent: notice.silent ?? false,
     quiet: notice.quiet ?? false,
   };

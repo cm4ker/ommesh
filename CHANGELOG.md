@@ -51,6 +51,7 @@
 - The offline ARM64 installer now includes the ARM64 version of WebView2 for computers without a runtime or an internet connection.
 
 ### Fixes
+- In the Onyx theme, assembling and incomplete multi-part messages now keep opaque bubbles and readable warning contrast across Android, web, and desktop (#231).
 - On Linux and macOS, Bluetooth search stays active until scanning finishes. On Linux, the app also explains when the adapter or Bluetooth service is unavailable.
 - On Android (Ommesh Native), panning the map, dragging the node sheet, and keeping the Network tab open with large node tables are now smooth and no longer burn CPU/GPU while idle: contact timestamps and map projections are computed once instead of crossing FFI hundreds of times per frame, dragging the sheet no longer recomposes the screen or redraws the map, and the self-radio pulse draws without triggering continuous 60 FPS offscreen layers.
 - Switching to a different connection for the same radio keeps recent messages and route settings even when a save is still running.

@@ -23,6 +23,7 @@ class WebSerialTransport extends BaseTransport {
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private writing: Promise<void> = Promise.resolve();
+  private closing: Promise<void> | null = null;
 
   /** `lines`: set both as picked in the port's settings; null ("auto") leaves them as the browser opens the port. */
   constructor(
@@ -36,11 +37,17 @@ class WebSerialTransport extends BaseTransport {
 
   async open(): Promise<void> {
     await this.port.open({ baudRate: this.baud });
-    if (!this.port.readable || !this.port.writable) throw new Error(t("connect.error.noStreams"));
-    if (this.lines) await writeLines(lineWriter(this.port), this.lines);
-    this.writer = this.port.writable.getWriter();
-    this.reader = this.port.readable.getReader();
-    void this.readLoop(this.reader);
+    try {
+      if (!this.port.readable || !this.port.writable) throw new Error(t("connect.error.noStreams"));
+      if (this.lines) await writeLines(lineWriter(this.port), this.lines);
+      this.writer = this.port.writable.getWriter();
+      this.reader = this.port.readable.getReader();
+      void this.readLoop(this.reader);
+    } catch (error) {
+      // Only a successful port.open gives us a port to release.
+      await this.shutdown();
+      throw error;
+    }
   }
 
   private async readLoop(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
@@ -50,25 +57,37 @@ class WebSerialTransport extends BaseTransport {
         if (done) break;
         if (value) for (const frame of this.decoder.push(value)) this.emitFrame(frame);
       }
-      this.emitClose(new Error("the port closed"));
+      await this.end(new Error("the port closed"));
     } catch (error) {
-      this.emitClose(error instanceof Error ? error : new Error(String(error)));
+      await this.end(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
   send(frame: Uint8Array): Promise<void> {
     const writer = this.writer;
-    if (!writer) return Promise.reject(new Error(t("connect.error.portNotOpen")));
+    if (!writer || this.closing) return Promise.reject(new Error(t("connect.error.portNotOpen")));
     const bytes = frameForStream(frame);
     // Writes are serialised: a second `write` before the first settles is an error on some stacks.
-    this.writing = this.writing.then(() => writer.write(bytes));
+    this.writing = this.writing.then(() => writer.write(bytes)).catch(async (error) => {
+      await this.end(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    });
     return this.writing;
   }
 
-  protected async shutdown(): Promise<void> {
-    // With RTS up, an ESP32 on its own USB would restart into its loader as the port closes.
-    if (this.lines?.rts) await lowerLines(lineWriter(this.port), this.lines).catch(() => undefined);
-    await closePort(this.port, this.reader, this.writer);
+  protected shutdown(): Promise<void> {
+    return this.end(null);
+  }
+
+  private end(reason: Error | null): Promise<void> {
+    // Cancelling the reader also wakes readLoop. Keep the first close reason
+    // and release the stream locks before a new connection can use the port.
+    return this.closing ??= Promise.resolve().then(async () => {
+      // With RTS up, an ESP32 on its own USB would restart into its loader as the port closes.
+      if (this.lines?.rts) await lowerLines(lineWriter(this.port), this.lines).catch(() => undefined);
+      await closePort(this.port, this.reader, this.writer);
+      this.emitClose(reason);
+    });
   }
 }
 
@@ -98,7 +117,9 @@ class WebRawPort implements RawPort {
   private readonly closeListeners = new Set<(reason: Error | null) => void>();
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
-  private closed = false;
+  private closing: Promise<void> | null = null;
+  private setting = Promise.resolve();
+  private lines: Lines | null = null;
 
   constructor(private readonly port: SerialPort) {}
 
@@ -114,19 +135,26 @@ class WebRawPort implements RawPort {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (value) for (const listener of this.dataListeners) listener(value);
+        if (!this.closing && value) for (const listener of this.dataListeners) listener(value);
       }
-      void this.end(this.closed ? null : new Error("the port closed"));
+      void this.end(new Error("the port closed"));
     } catch (error) {
       void this.end(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
   setLines(lines: Lines): Promise<void> {
-    return writeLines(lineWriter(this.port), lines);
+    if (this.closing) return Promise.reject(new Error(t("connect.error.portClosed")));
+    const applied = this.setting.then(async () => {
+      await writeLines(lineWriter(this.port), lines);
+      this.lines = lines;
+    });
+    this.setting = applied.catch(() => undefined);
+    return applied;
   }
 
   async readSignals(): Promise<{ cts: boolean; dsr: boolean } | null> {
+    if (this.closing) return null;
     try {
       const signals = await this.port.getSignals();
       return { cts: signals.clearToSend, dsr: signals.dataSetReady };
@@ -136,8 +164,13 @@ class WebRawPort implements RawPort {
   }
 
   async write(bytes: Uint8Array): Promise<void> {
-    if (this.closed || !this.writer) throw new Error(t("connect.error.portClosed"));
-    await this.writer.write(bytes);
+    if (this.closing || !this.writer) throw new Error(t("connect.error.portClosed"));
+    try {
+      await this.writer.write(bytes);
+    } catch (error) {
+      await this.end(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
   }
 
   onData(listener: (bytes: Uint8Array) => void): void {
@@ -152,11 +185,14 @@ class WebRawPort implements RawPort {
     return this.end(null);
   }
 
-  private async end(reason: Error | null): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    await closePort(this.port, this.reader, this.writer);
-    for (const listener of this.closeListeners) listener(reason);
+  private end(reason: Error | null): Promise<void> {
+    return this.closing ??= Promise.resolve().then(async () => {
+      // An unexpected close can bypass the journal's normal RTS/DTR release.
+      await this.setting;
+      if (this.lines) await lowerLines(lineWriter(this.port), this.lines).catch(() => undefined);
+      await closePort(this.port, this.reader, this.writer);
+      for (const listener of this.closeListeners) listener(reason);
+    });
   }
 }
 

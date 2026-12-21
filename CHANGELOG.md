@@ -26,6 +26,7 @@
 - On Android, you can use a Wi-Fi radio on a device without Bluetooth. Both apps now list Bluetooth hardware as optional.
 
 ### Settings
+- In a browser, a failed connection or a dropped radio releases the USB port or Bluetooth listeners so you can reconnect.
 - You can now stay connected to up to four MeshCore radios at once across Android, iOS, desktop, and web (for example, a pocket Bluetooth radio and a home Wi-Fi/TCP node, or two radios on different frequencies) without dropping the current link (#140). Each radio keeps its own storage, navigation stack, and background connection; tapping the radio pill in the header (or holding it for a quick swap, or picking an avatar in the wide-screen rail) switches instantly while showing unread counts from background radios, and incoming notifications label which radio received the message and switch straight to it on tap.
 - On radios that support a radio console (MeshCore 1.18 and SmartUI), a terminal icon now sits in the Settings header beside the search button so Radio console opens in one tap instead of going through Advanced. On a desktop it lights up while the console is open, without selecting Advanced or adding a back button.
 

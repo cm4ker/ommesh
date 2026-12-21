@@ -61,6 +61,8 @@ final class MeshRelay: NSObject {
         let core: Radio
         var radio: CBPeripheral?
         var radioRx: CBCharacteristic?
+        var retry: DispatchWorkItem?
+        var retryDelay = 1
         var writes: [Int64: () -> Void] = [:]
         var lastWrite: Int64 = 0
         var attached = false
@@ -606,11 +608,16 @@ final class MeshRelay: NSObject {
     // MARK: the radio's side
 
     private func attachRadio(_ slot: RadioSlot) {
+        slot.retry?.cancel()
+        slot.retry = nil
         guard let central, central.state == .poweredOn else { return }
         if let radio = slot.radio, radio.state == .connected || radio.state == .connecting { return }
         let peripheral = central.retrieveConnectedPeripherals(withServices: [MeshRelay.service]).first { $0.identifier == slot.id }
             ?? central.retrievePeripherals(withIdentifiers: [slot.id]).first
-        guard let peripheral else { return }
+        guard let peripheral else {
+            retryRadio(slot)
+            return
+        }
         slot.radio = peripheral
         slot.radioRx = nil
         slot.up = false
@@ -620,7 +627,24 @@ final class MeshRelay: NSObject {
         central.connect(peripheral, options: nil)
     }
 
+    // A failed request is no longer pending in CoreBluetooth. Keep at most one
+    // retry per live slot. A powered-off adapter resumes through its state callback.
+    private func retryRadio(_ slot: RadioSlot) {
+        guard slots[slot.id] === slot, slot.retry == nil, central?.state == .poweredOn else { return }
+        let delay = slot.retryDelay
+        slot.retryDelay = min(delay * 2, 30)
+        let retry = DispatchWorkItem { [weak self, weak slot] in
+            guard let self, let slot, self.slots[slot.id] === slot else { return }
+            slot.retry = nil
+            self.attachRadio(slot)
+        }
+        slot.retry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: retry)
+    }
+
     private func releaseRadio(_ slot: RadioSlot) {
+        slot.retry?.cancel()
+        slot.retry = nil
         slot.up = false
         run(slot.core.radioDown(), for: slot)
         guard let radio = slot.radio else { return }
@@ -745,27 +769,29 @@ extension MeshRelay: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard slot(for: peripheral) != nil else { return }
+        guard let slot = slot(for: peripheral), slot.radio === peripheral else { return }
+        slot.retryDelay = 1
         peripheral.discoverServices([MeshRelay.service])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        guard let slot = slot(for: peripheral) else { return }
+        guard let slot = slot(for: peripheral), slot.radio === peripheral else { return }
         slot.radio = nil
         slot.radioRx = nil
         slot.up = false
         run(slot.core.radioDown(), for: slot)
         changed(for: slot.id)
+        retryRadio(slot)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        guard let slot = slot(for: peripheral) else { return }
+        guard let slot = slot(for: peripheral), slot.radio === peripheral else { return }
         slot.radioRx = nil
         slot.up = false
         run(slot.core.radioDown(), for: slot)
         changed(for: slot.id)
         // Asked again: iOS keeps the request and connects when the radio is back, the app asleep or not.
-        if slots[slot.id] != nil { central.connect(peripheral, options: nil) }
+        if slots[slot.id] === slot && central.state == .poweredOn { central.connect(peripheral, options: nil) }
     }
 }
 

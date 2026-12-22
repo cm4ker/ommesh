@@ -3,6 +3,8 @@
 mod cli;
 mod runtime;
 mod storage;
+#[allow(dead_code)]
+mod tools;
 mod tui;
 
 use std::process::ExitCode;

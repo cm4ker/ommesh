@@ -4,9 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android-play.yml'
-      - 'apps/mobile/**'
+      - 'apps/android/**'
+      - 'crates/**'
       - 'apps/web/**'
-      - 'packages/meshcore/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
@@ -74,18 +74,13 @@ jobs:
           if-no-files-found: error
 
   verify-android:
-    name: Verify Android release without publishing
+    name: Verify native Android release without publishing
     if: github.event_name == 'pull_request'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -102,15 +97,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with:
-          name: meshcore-wasm-pkg
-          path: packages/meshcore-wasm/pkg
-      - name: Validate release build using a disposable key
+      - name: Validate native release AAB using a disposable key
         shell: bash
         env:
-          MESHCORE_WASM_PREBUILT: "1"
           ANDROID_VERSION_CODE: '1'
           ANDROID_KEYSTORE_PASSWORD: validation-only
           ANDROID_KEY_PASSWORD: validation-only
@@ -123,16 +112,17 @@ jobs:
             -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD \
             -alias validation-only -dname 'CN=CI validation only' \
             -keyalg RSA -keysize 2048 -validity 2 -noprompt
-          pnpm android:aab
+          (cd apps/android && chmod +x gradlew && ./gradlew testDebugUnitTest bundleRelease)
+          jarsigner -verify apps/android/app/build/outputs/bundle/release/app-release.aab
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: android-release-lint
-          path: apps/mobile/android/app/build/reports/lint-results-release.*
+          path: apps/android/app/build/reports/lint-results-release.*
           if-no-files-found: ignore
 
   bundle:
-    name: Signed Ommesh AAB
+    name: Signed native Ommesh AAB
     if: github.event_name == 'workflow_dispatch'
     needs: check
     runs-on: ubuntu-latest
@@ -140,11 +130,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
       # Play's "What's new" comes from this version's news file: a version without one stops here, not after the build.
       - name: Check this version's news
         run: node scripts/news.mjs play "$RUNNER_TEMP/play-notes"
@@ -164,14 +152,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with:
-          name: meshcore-wasm-pkg
-          path: packages/meshcore-wasm/pkg
-      - name: Build and verify signed bundle
+      - name: Build and verify signed native bundle
         env:
-          MESHCORE_WASM_PREBUILT: "1"
           ANDROID_VERSION_CODE: ${{ inputs.version_code }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -188,12 +170,12 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-          pnpm android:aab
-          jarsigner -verify apps/mobile/android/app/build/outputs/bundle/release/app-release.aab
+          (cd apps/android && chmod +x gradlew && ./gradlew testDebugUnitTest bundleRelease)
+          jarsigner -verify apps/android/app/build/outputs/bundle/release/app-release.aab
       - uses: actions/upload-artifact@v4
         with:
           name: ommesh-google-play-${{ inputs.version_code }}
-          path: apps/mobile/android/app/build/outputs/bundle/release/app-release.aab
+          path: apps/android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 30
 

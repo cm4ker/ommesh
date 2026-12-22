@@ -4,6 +4,7 @@ import groovy.json.JsonSlurper
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -22,6 +23,27 @@ val buildNumberStr = providers.environmentVariable("ANDROID_VERSION_CODE").orNul
 val buildNumber = buildNumberStr.toIntOrNull()?.takeIf { it in 1..2_100_000_000 }
     ?: throw GradleException("ANDROID_VERSION_CODE must be an integer from 1 to 2100000000.")
 val debugStore = providers.environmentVariable("ANDROID_DEBUG_KEYSTORE_PATH").orNull
+
+val signingProps = Properties().apply {
+    val text = providers.fileContents(rootProject.layout.projectDirectory.file("keystore.properties")).asText.orNull
+    if (text != null) load(text.reader())
+}
+fun signingValue(envName: String, propName: String): String? =
+    providers.environmentVariable(envName).orNull?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val uploadStore = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+val uploadStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val uploadAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val uploadKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val uploadSigningParts = listOf(uploadStore, uploadStorePassword, uploadAlias, uploadKeyPassword)
+val hasUploadKey = uploadSigningParts.all { it != null }
+if (!hasUploadKey && uploadSigningParts.any { it != null }) {
+    throw GradleException(
+        "Incomplete Android upload keystore configuration: set ANDROID_KEYSTORE_PATH, " +
+            "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD together."
+    )
+}
 
 val rustOut = layout.buildDirectory.dir("rust").get().asFile
 val cliI18nOut = layout.buildDirectory.dir("generated/cli-i18n").get().asFile
@@ -61,6 +83,14 @@ android {
                 storeFile = file(debugStore)
             }
         }
+        if (hasUploadKey) {
+            create("release") {
+                storeFile = File(uploadStore!!).let { if (it.isAbsolute) it else rootProject.file(uploadStore) }
+                storePassword = uploadStorePassword
+                keyAlias = uploadAlias
+                keyPassword = uploadKeyPassword
+            }
+        }
     }
 
     buildFeatures {
@@ -89,7 +119,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasUploadKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

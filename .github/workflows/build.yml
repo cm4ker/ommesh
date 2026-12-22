@@ -415,13 +415,21 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Check WinGet token
+        id: winget_token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -n "$WINGET_TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WINGET_TOKEN secret is not set; skipping automatic microsoft/winget-pkgs PR."
+          fi
       - name: Submit update to microsoft/winget-pkgs
-        if: ${{ secrets.WINGET_TOKEN != '' }}
+        if: steps.winget_token.outputs.ready == 'true'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: Ommesh.Ommesh
           installers-regex: '^Ommesh_\d+\.\d+\.\d+_(x64|arm64|x86)-setup\.exe$'
           token: ${{ secrets.WINGET_TOKEN }}
-      - name: Note missing WinGet token
-        if: ${{ secrets.WINGET_TOKEN == '' }}
-        run: echo "::notice::WINGET_TOKEN secret is not set; skipping automatic microsoft/winget-pkgs PR."

@@ -408,3 +408,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release.mjs publish out
+
+  winget:
+    name: WinGet
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Submit update to microsoft/winget-pkgs
+        if: ${{ secrets.WINGET_TOKEN != '' }}
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: Ommesh.Ommesh
+          installers-regex: '^Ommesh_\d+\.\d+\.\d+_(x64|arm64|x86)-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
+      - name: Note missing WinGet token
+        if: ${{ secrets.WINGET_TOKEN == '' }}
+        run: echo "::notice::WINGET_TOKEN secret is not set; skipping automatic microsoft/winget-pkgs PR."

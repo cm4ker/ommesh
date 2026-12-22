@@ -29,7 +29,7 @@ use meshcore_protocol::{
     lpp::{LppReading, LPP_CHANNEL_SELF},
     mcrs::{
         encode_send_peer_data_body, has_mcrs_cap, read_mcrs_info, should_probe_mcrs_info,
-        read_peer_data_frame, read_peer_data_sent, McrsInfo, CAP_PEER_DATA, SUB_INFO,
+        read_peer_data_frame, read_peer_data_sent, McepFeature, McrsInfo, CAP_PEER_DATA, SUB_INFO,
         SUB_PEER_DATA_WAITING, SUB_SEND_PEER_DATA, SUB_SYNC_PEER_DATA,
         FEAT_TX_QUEUE, ROLE_COMPANION, SUB_TX_QUEUE, SUB_TX_QUEUE_SEND,
         TX_QUEUE_WAITING, TX_QUEUE_SENT, TX_QUEUE_EXPIRED, TX_QUEUE_FAILED,
@@ -506,6 +506,8 @@ pub struct NodeMcrsRecord {
     pub counter: u32,
     pub caps: u32,
     pub product_version: String,
+    #[serde(default)]
+    pub features: Vec<McepFeature>,
     pub at_ms: i64,
 }
 
@@ -10256,6 +10258,7 @@ impl MeshSession {
                                         counter: info.counter,
                                         caps: info.caps,
                                         product_version: info.product_version,
+                                        features: info.features,
                                         at_ms: now_ms,
                                     },
                                 );

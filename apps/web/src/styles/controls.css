@@ -391,6 +391,7 @@ textarea.input {
 /* ---- the avatar ---- */
 
 .avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -400,6 +401,19 @@ textarea.input {
   background: oklch(var(--avatar-l) var(--avatar-c) var(--hue));
   color: oklch(20% 0.03 var(--hue));
   letter-spacing: 0.02em;
+}
+/* Bottom-right accent archive badge on a Repeater · Spooler avatar, leaving top-right free. */
+.avatar-spooler {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 /* A person's picture fills their swatch; the swatch shows while it loads. */
 .avatar > img {

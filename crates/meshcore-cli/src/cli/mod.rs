@@ -5,6 +5,7 @@ mod contacts;
 mod data;
 mod mesh;
 mod radio;
+mod spooler;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +139,12 @@ pub fn run(cli: &Cli, cfg: &CliConfig) -> Result<(), String> {
                 }
                 Commands::Frames { seconds } => {
                     data::cmd_frames(&rt, *seconds, timeout, cli.json)
+                }
+                Commands::Catchup { action } => {
+                    spooler::cmd_catchup(&rt, &snap, action.as_ref(), timeout, cli.json)
+                }
+                Commands::Spooler { action } => {
+                    spooler::cmd_spooler(&rt, &snap, action, timeout, cli.json)
                 }
                 Commands::Tui
                 | Commands::Scan { .. }

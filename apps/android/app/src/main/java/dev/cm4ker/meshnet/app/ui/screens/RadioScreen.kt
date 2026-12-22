@@ -127,6 +127,7 @@ enum class SettingsSubPage(val titleKey: String) {
     NAME("radio.titles.name"),
     FREQUENCY("radio.titles.frequency"),
     COMPANION_ALERTS("radio.titles.companionAlerts"),
+    SPOOLER("radio.titles.spooler"),
     READINGS("radio.titles.readings"),
     PRIVACY("radio.titles.privacy"),
     TRUSTED("radio.titles.trusted"),
@@ -361,6 +362,7 @@ fun RadioScreen(
                                 onShowToast = { showToast(it) }
                             )
                             SettingsSubPage.COMPANION_ALERTS -> CompanionAlertsSubPage(snapshot, controller)
+                            SettingsSubPage.SPOOLER -> SpoolerSubPage(snapshot, controller)
                             SettingsSubPage.FREQUENCY -> FrequencySubPage(
                                 snapshot = snapshot,
                                 controller = controller,
@@ -958,6 +960,19 @@ private fun RadioHomeView(
                         icon = OmmeshIcons.Bell,
                         label = i18n("radio.titles.companionAlerts"),
                         onClick = { onOpenPage(SettingsSubPage.COMPANION_ALERTS, null) }
+                    )
+                    OmmeshRowDivider()
+                }
+                if (snapshot.mcrs?.hasFeature(McepFeatures.SPOOLER_CLIENT, 1) == true) {
+                    val mainSpKey = readMainSpoolerKey(context, self?.publicKey)
+                    val mainSpName = mainSpKey?.let { mk ->
+                        snapshot.contacts.firstOrNull { it.publicKey.equals(mk, ignoreCase = true) }?.name
+                    }
+                    OmmeshLinkRow(
+                        icon = OmmeshIcons.Spooler,
+                        label = i18n("radio.titles.spooler"),
+                        value = mainSpName?.takeIf { it.isNotBlank() } ?: i18n("radio.spooler.notSelected"),
+                        onClick = { onOpenPage(SettingsSubPage.SPOOLER, null) }
                     )
                     OmmeshRowDivider()
                 }

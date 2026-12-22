@@ -1,5 +1,6 @@
 {
   "titles.companionAlerts": "Звук и свет компаньона",
+  "titles.spooler": "Архив (Спулер)",
   "titles.readings": "Показания",
   "titles.name": "Имя",
   "titles.frequency": "Частота и мощность",
@@ -827,7 +828,24 @@
   "alerts.statusTemporary": "Применено, но постоянное сохранение не подтверждено.",
   "alerts.statusTested": "Радио приняло команду проверки.",
   "alerts.statusSilenced": "Остановлен только текущий сигнал.",
-  "alerts.statusError": "Радио не подтвердило команду."
+  "alerts.statusError": "Радио не подтвердило команду.",
+  "search.words.spooler": "архив спулер дозагрузка catchup пропущенные сообщения офлайн",
+  "spooler.mainGroup": "Основной спулер",
+  "spooler.mainNote": "Используется по умолчанию кнопкой «Архив» и в подсказке после долгого отсутствия в сети. Выгрузка всегда запускается только вручную.",
+  "spooler.mainAuto": "Первый найденный спулер",
+  "spooler.statusGroup": "Состояние выгрузки",
+  "spooler.stateLabel": "Статус",
+  "spooler.stateIdle": "Ожидание",
+  "spooler.stateRunning": "Загрузка (стр. {page})",
+  "spooler.received": "Получено в сессии",
+  "spooler.remaining": "Осталось в снимке",
+  "spooler.cursor": "Курсор (RAM / Flash)",
+  "spooler.deferred": "Отложенные (ожидают ключ)",
+  "spooler.fetchNow": "Забрать пропущенные сейчас",
+  "spooler.stopNow": "Остановить выгрузку",
+  "spooler.retryDeferred": "Повторить расшифровку отложенных",
+  "spooler.refresh": "Обновить статус",
+  "spooler.notSelected": "не выбран"
 }
 
 

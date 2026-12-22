@@ -13,3 +13,5 @@ export const SENSOR_GLYPH = '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 
 export const LOCK_GLYPH = '<rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>';
 /** The lock with its shackle open: the chat of messages sent without a key, which any radio reads. */
 export const UNLOCK_GLYPH = '<rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 7.46-2"/>';
+/** Variant A: an inbox tray with a downward arrow for a repeater's offline message archive (Spooler). */
+export const SPOOLER_GLYPH = '<path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="M4 13h4.5l1.5 2h4l1.5-2H20"/><path d="M12 4v7.5"/><path d="M8.8 8.5 12 11.7l3.2-3.2"/>';

@@ -18,6 +18,7 @@ export function useSettingContext(): SettingContext {
     device: state.device,
     wifi: state.mcrs ? hasMcepFeature(state.mcrs, McepFeatureId.Wifi, 1) : state.wifi != null,
     alerts: hasMcepFeature(state.mcrs, McepFeatureId.Alerts, 1),
+    spooler: hasMcepFeature(state.mcrs, McepFeatureId.SpoolerClient, 1),
     console,
     share: relayAvailable() && state.link?.kind === "ble",
     sharedSettings: (relayAvailable() && state.link?.kind === "ble" && relayWanted()) || state.peer === "computer",

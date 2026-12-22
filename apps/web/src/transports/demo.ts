@@ -23,9 +23,9 @@ import {
   heardGroupTextPayload,
   MAX_FRAME_SIZE,
   MAX_PEER_DATA_LEN,
-  MCRS_VERSION,
+  MCEP_VERSION,
+  McepFeatureId,
   McrsBoard,
-  McrsCap,
   McrsRole,
   McrsSub,
   messageHash,
@@ -742,6 +742,10 @@ class DemoRadio extends BaseTransport {
     );
   }
 
+  private ownTx = 22;
+  private demoSpooler = { enabled: true, mode: "public" as "public" | "acl", epoch: 3, dm: 31, grp: 11, served: 94, ttlH: 72, fillPct: 18, needsFormat: false, acl: [toHex(PEOPLE[0]!.key.subarray(0, 6))] };
+  private demoCatchup = { active: false, page: 0, ram: 0, flash: 0, gap: false, deferred: 0, rx: 0, rem: 0 };
+
   private runCli(p: Person, command: string): string | null {
     const prefs = this.prefs.get(p)!;
     const get = /^get (\S+)$/.exec(command);
@@ -790,6 +794,21 @@ class DemoRadio extends BaseTransport {
     if (command.startsWith("password ")) return `password now: ${command.slice(9)}`;
     if (command.startsWith("tempradio ")) return `OK - temp params for ${command.split(",").pop()} mins`;
     if (command.startsWith("setperm ")) return "OK";
+    if (p.name === "Hill Repeater") {
+      const sp = this.demoSpooler;
+      if (command === "get spooler") return sp.needsFormat ? "> off (needs_format)" : `> ${sp.enabled ? "on" : "off"} (${sp.mode})`;
+      if (command === "spooler stats") return `> en=${sp.enabled ? 1 : 0} mode=${sp.mode === "acl" ? "acl" : "pub"} ep=${sp.epoch} dm=${sp.dm} grp=${sp.grp} srv=${sp.served} ttl=${sp.ttlH} fill=${sp.fillPct} nf=${sp.needsFormat ? 1 : 0} ts=1`;
+      if (command === "set spooler on") { sp.enabled = true; return "OK"; }
+      if (command === "set spooler off") { sp.enabled = false; return "OK"; }
+      if (command === "set spooler mode public") { sp.mode = "public"; return "OK"; }
+      if (command === "set spooler mode acl") { sp.mode = "acl"; return "OK"; }
+      if (command === "spooler format") { sp.needsFormat = false; sp.dm = 0; sp.grp = 0; sp.fillPct = 0; sp.epoch += 1; return "OK"; }
+      if (command === "spooler clear") { sp.dm = 0; sp.grp = 0; sp.fillPct = 0; sp.epoch += 1; return "OK"; }
+      if (command.startsWith("spooler ttl ")) { const hrs = Number(command.slice(12)); if (Number.isFinite(hrs) && hrs > 0) { sp.ttlH = Math.round(hrs); return "OK"; } return "ERR"; }
+      if (command === "spooler acl list") return `> acl=${sp.acl.length}${sp.acl.length ? " " + sp.acl.join(" ") : ""}`;
+      if (command.startsWith("spooler acl add ")) { const pfx = command.slice(16).trim().slice(0, 12).toLowerCase(); if (!sp.acl.includes(pfx)) sp.acl.push(pfx); return "OK"; }
+      if (command.startsWith("spooler acl del ")) { const pfx = command.slice(16).trim().slice(0, 12).toLowerCase(); sp.acl = sp.acl.filter((x) => x !== pfx); return "OK"; }
+    }
     if (get) return get[1]! in prefs ? `> ${prefs[get[1]!]}` : `??: ${get[1]}`;
     if (set) {
       if (!(set[1]! in prefs)) return `unknown config: ${set[1]}`;
@@ -846,7 +865,19 @@ class DemoRadio extends BaseTransport {
         if (p.type !== 3) w.bytes(PEOPLE[1]!.key.subarray(0, 6)).u8(2).bytes(fromHex("91c2e0a1b2c3")).u8(1);
         return w.toBytes();
       case ReqType.GetOwnerInfo:
-        return w.string(`v1.17.1\n${p.name}\n${this.prefs.get(p)!["owner.info"]!.replace(/\|/g, "\n")}`).toBytes();
+        return w.string(`ommesh-fw 0.10.0-demo\n${p.name}\n${this.prefs.get(p)!["owner.info"]!.replace(/\|/g, "\n")}`).toBytes();
+      case ReqType.Mcrs: {
+        if (req[1] !== McrsSub.Info || p.name !== "Hill Repeater") return null;
+        const ver = new TextEncoder().encode("0.10.0-demo");
+        const feats: [number, number][] = [
+          [McepFeatureId.Screen, 1],
+          [McepFeatureId.Sensors, 1],
+          ...(this.demoSpooler.enabled ? [[McepFeatureId.Spooler, 1] as [number, number]] : []),
+        ];
+        w.u8(McrsSub.Info).u8(MCEP_VERSION).u8(McrsBoard.HeltecV4).u8(McrsRole.Repeater).u32(1).u8(ver.length).bytes(ver).u8(feats.length);
+        for (const [id, v] of feats) w.u8(id).u8(v);
+        return w.toBytes();
+      }
       case ReqType.Subscribe: {
         // MeshCore 1.18: the sensor sends its readings by itself under the app's tag, here every 20 s,
         // for as long as it was asked (its region is the demo's). The app's own clock tells the time.
@@ -912,10 +943,44 @@ class DemoRadio extends BaseTransport {
     this.timers.push(setTimeout(() => (typeof frame === "function" ? frame() : this.emitFrame(frame)), ms));
   }
 
-  private ownTx = 22;
-
   /** A few of upstream's companion console commands, word for word; the rest are unknown as they would be there. */
   private ownCli(command: string): string {
+    const cu = this.demoCatchup;
+    if (command === "catchup status") {
+      return `> act=${cu.active ? 1 : 0} pg=${cu.page} ram=${cu.ram} fl=${cu.flash} gap=${cu.gap ? 1 : 0} def=${cu.deferred} rx=${cu.rx} rem=${cu.rem}`;
+    }
+    if (command === "catchup stop") {
+      cu.active = false;
+      return "OK";
+    }
+    if (command === "catchup retry") {
+      const n = cu.deferred;
+      cu.deferred = 0;
+      return `> recovered=${n}`;
+    }
+    if (command === "catchup" || command.startsWith("catchup ")) {
+      cu.active = true;
+      cu.page = 1;
+      cu.rx = 0;
+      cu.rem = 4;
+      this.later(1600, () => {
+        if (!cu.active) return;
+        cu.page = 2;
+        cu.rx = 2;
+        cu.rem = 2;
+        cu.ram = 12;
+        cu.flash = 12;
+      });
+      this.later(3200, () => {
+        if (!cu.active) return;
+        cu.active = false;
+        cu.rx = 4;
+        cu.rem = 0;
+        cu.ram = 14;
+        cu.flash = 14;
+      });
+      return "> catchup started (ch=2 free=28)";
+    }
     const { frequencyKhz, bandwidthHz, spreadingFactor, codingRate, pathHashMode } = this.radio;
     // It is on the network it was given before its last start.
     const running = ownWifi.started;
@@ -1137,20 +1202,24 @@ class DemoRadio extends BaseTransport {
         const sub = frame[1];
         if (sub === McrsSub.Info) {
           const ver = new TextEncoder().encode("0.10.0-demo");
-          const caps = McrsCap.Screen | McrsCap.Sensors | McrsCap.PeerData;
-          return [
-            new ByteWriter()
-              .u8(Resp.Mcrs)
-              .u8(McrsSub.Info)
-              .u8(MCRS_VERSION)
-              .u8(McrsBoard.HeltecV4)
-              .u8(McrsRole.Companion)
-              .u32(1)
-              .u32(caps)
-              .u8(ver.length)
-              .bytes(ver)
-              .toBytes(),
+          const feats: [number, number][] = [
+            [McepFeatureId.Screen, 1],
+            [McepFeatureId.Sensors, 1],
+            [McepFeatureId.PeerData, 1],
+            [McepFeatureId.SpoolerClient, 1],
           ];
+          const w = new ByteWriter()
+            .u8(Resp.Mcrs)
+            .u8(McrsSub.Info)
+            .u8(MCEP_VERSION)
+            .u8(McrsBoard.HeltecV4)
+            .u8(McrsRole.Companion)
+            .u32(1)
+            .u8(ver.length)
+            .bytes(ver)
+            .u8(feats.length);
+          for (const [id, v] of feats) w.u8(id).u8(v);
+          return [w.toBytes()];
         }
         if (sub === McrsSub.SendPeerData) {
           if (frame.length < 15) return [new Uint8Array([Resp.Err, 6])];

@@ -5,6 +5,7 @@ import { t, type Key } from "../../i18n/index.js";
 import { tx } from "../../i18n/rich.js";
 import { ago } from "../../lib/format.js";
 import { session, useSession } from "../../lib/session.js";
+import { addSpoolerAcl, refreshSpoolerAcl, removeSpoolerAcl, useSpoolerStore } from "../../lib/spooler.js";
 import { Button } from "../../ui/Button.js";
 import { Confirm } from "../../ui/Dialog.js";
 import { Section } from "../../ui/Field.js";
@@ -48,6 +49,9 @@ export function Access({ contact }: { contact: ContactRecord }) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [grantKey, setGrantKey] = useState("");
   const [grantRole, setGrantRole] = useState<number>(AclRole.ReadWrite);
+  const spoolerSnap = useSpoolerStore();
+  const spAcl = spoolerSnap.acl[key];
+  const [spGrantKey, setSpGrantKey] = useState("");
 
   const run = async (name: string, action: () => Promise<void>) => {
     setBusy(name);
@@ -180,6 +184,99 @@ export function Access({ contact }: { contact: ContactRecord }) {
             </Button>
           </div>
           <p className="field-hint">{tx("node.access.hint", { command: <code>setperm</code> })}</p>
+        </Section>
+      ) : null}
+
+      {contact.type === AdvType.Repeater ? (
+        <Section
+          title={t("node.spooler.aclTitle")}
+          actions={
+            <>
+              <span className="muted small">
+                {spAcl ? t("node.spooler.aclCount", { count: spAcl.entries.length, time: ago(spAcl.at) }) : t("node.notAskedYet")}
+              </span>
+              <Button size="sm" busy={busy === "sp-list"} disabled={!online || busy !== null} onClick={() => void run("sp-list", async () => void (await refreshSpoolerAcl(key)))}>
+                <RefreshIcon size={13} />
+                {spAcl ? t("node.refresh") : t("node.access.askNode")}
+              </Button>
+            </>
+          }
+        >
+          <p className="field-hint">{t("node.spooler.aclNote")}</p>
+          {spAcl ? (
+            <>
+              {spAcl.entries.length === 0 ? <p className="muted">{t("node.spooler.aclEmpty")}</p> : null}
+              <div className="acl">
+                {spAcl.entries.map((prefix) => {
+                  const known = session.contactByPrefix(prefix);
+                  const me = prefix === selfPrefix;
+                  const whoName = me ? state.self?.name : known?.name;
+                  const fullKey = me ? state.self?.key : known?.key;
+                  return (
+                    <div className="acl-row" key={prefix}>
+                      <span className="who">
+                        <Avatar name={whoName || prefix} size={30} />
+                        <span className="who-text">
+                          <span>
+                            {whoName || <code>{prefix}</code>}
+                            {me ? <span className="pill you">{t("node.access.you")}</span> : null}
+                          </span>
+                          <span className="muted small">{whoName ? <code>{prefix}</code> : t("node.notInContacts")}</span>
+                        </span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        busy={busy === `sp-del-${prefix}`}
+                        disabled={!online || !fullKey || busy !== null}
+                        title={!fullKey ? t("node.spooler.aclNeedsContact") : undefined}
+                        onClick={() =>
+                          void run(`sp-del-${prefix}`, async () => {
+                            await removeSpoolerAcl(key, fullKey!);
+                            setNote(t("node.spooler.aclRemoved"));
+                          })
+                        }
+                      >
+                        {t("common.remove")}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="form-grid">
+                <label className="field">
+                  <span className="field-label">{t("node.access.contact")}</span>
+                  <select className="input select" value={spGrantKey} onChange={(e) => setSpGrantKey(e.target.value)}>
+                    <option value="">{t("node.access.choose")}</option>
+                    {Object.values(state.contacts)
+                      .filter((c) => c.type === AdvType.Chat && !spAcl.entries.includes(c.prefix))
+                      .sort((a, b) => a.name.localeCompare(b.name))
+                      .map((p) => (
+                        <option key={p.key} value={p.key}>
+                          {p.name || p.prefix}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </div>
+              <div className="row-actions">
+                <Button
+                  busy={busy === "sp-add"}
+                  disabled={!online || !spGrantKey || busy !== null}
+                  onClick={() =>
+                    void run("sp-add", async () => {
+                      const who = state.contacts[spGrantKey];
+                      await addSpoolerAcl(key, spGrantKey);
+                      setNote(t("node.spooler.aclAdded", { name: who?.name || spGrantKey.slice(0, 12) }));
+                      setSpGrantKey("");
+                    })
+                  }
+                >
+                  {t("node.spooler.aclAdd")}
+                </Button>
+              </div>
+            </>
+          ) : null}
         </Section>
       ) : null}
 

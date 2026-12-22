@@ -240,6 +240,7 @@ fun NodeProfileScreen(
     onRenameContact: ((String) -> Unit)? = null,
     onShareContactOverRadio: (() -> Unit)? = null,
     onSendCli: ((String) -> Unit)? = null,
+    onRunOwnCli: ((String) -> Unit)? = null,
     onOpenConsole: (() -> Unit)? = null,
     onResetPath: () -> Unit,
     onRemoveContact: () -> Unit,
@@ -289,9 +290,11 @@ fun NodeProfileScreen(
         }
     }
     val heardMs = remember(contact.lastAdvert, contact.lastMod, contact.lastHeardAt) { computeHeardAtMs(contact) }
+    val isSpooler = dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, contact)
+    val canCatchup = isSpooler && snapshot?.mcrs?.hasFeature(dev.cm4ker.meshnet.app.model.McepFeatures.SPOOLER_CLIENT, 1) == true && onRunOwnCli != null
     val kindLine = OmmeshI18n.t(
         "mesh.profile.kindHeard",
-        "kind" to nodeKindRu(contact.type),
+        "kind" to dev.cm4ker.meshnet.app.ui.components.nodeRoleLabel(snapshot, contact, lang),
         "time" to formatAgoPhrase(heardMs),
         lang = lang
     )
@@ -421,7 +424,7 @@ fun NodeProfileScreen(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OmmeshAvatar(name = displayName, size = 44.dp, nodeType = contact.type)
+                        OmmeshAvatar(name = displayName, size = 44.dp, nodeType = contact.type, spooler = isSpooler)
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -477,7 +480,7 @@ fun NodeProfileScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        OmmeshAvatar(name = displayName, size = 68.dp, nodeType = contact.type)
+                        OmmeshAvatar(name = displayName, size = 68.dp, nodeType = contact.type, spooler = isSpooler)
                         Spacer(modifier = Modifier.height(4.dp))
                         OmmeshHeroName(
                             name = displayName,
@@ -523,6 +526,19 @@ fun NodeProfileScreen(
                             }
                         )
                     }
+                    if (canCatchup) {
+                        HeroActionTile(
+                            icon = OmmeshIcons.Spooler,
+                            label = i18n("mesh.profile.catchup"),
+                            primary = true,
+                            enabled = online,
+                            onClick = {
+                                onRunOwnCli?.invoke("catchup ${contact.publicKey.take(12)}")
+                                onRunOwnCli?.invoke("catchup status")
+                                showToast(OmmeshI18n.t("mesh.profile.catchupStarted", "name" to displayName, lang = lang))
+                            }
+                        )
+                    }
                     if (isNode && onSendLogin != null) {
                         if (signedIn) {
                             HeroActionTile(
@@ -536,7 +552,7 @@ fun NodeProfileScreen(
                             HeroActionTile(
                                 icon = OmmeshIcons.Lock,
                                 label = i18n("mesh.profile.signIn"),
-                                primary = !isConversation,
+                                primary = !isConversation && !canCatchup,
                                 enabled = online,
                                 onClick = { signInOpen = true }
                             )
@@ -702,6 +718,20 @@ fun NodeProfileScreen(
                         onShowErrorToast = { text, detail, actionLabel, onAction ->
                             showToast(text = text, detail = detail, isError = true, actionLabel = actionLabel, onAction = onAction)
                         }
+                    )
+                }
+
+                // ---- Repeater · Spooler archive summary card ----
+                if (contact.type == 2) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    SpoolerArchiveCard(
+                        snapshot = snapshot,
+                        contact = contact,
+                        online = online && !notOnRadio,
+                        signedIn = signedIn,
+                        onSendCli = onSendCli,
+                        onRunOwnCli = onRunOwnCli,
+                        onToast = { showToast(it) }
                     )
                 }
 

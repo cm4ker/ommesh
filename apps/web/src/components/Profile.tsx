@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { AclRole, AdvType, contactConversation, isConversationType, isFavourite, isMeshCoreRsVersion, isNodeType, NoReplyError } from "@meshnet/meshcore";
+import { AclRole, AdvType, contactConversation, hasSpoolerClientFeature, isConversationType, isFavourite, isMeshCoreRsVersion, isNodeType, NoReplyError } from "@meshnet/meshcore";
 import { t, type Key } from "../i18n/index.js";
 import { agoPhrase } from "../lib/format.js";
 import { bearingDeg, compass, distanceKm, formatDistance, hasPosition } from "../lib/geo.js";
 import { useWide } from "../lib/layout.js";
 import { openConversation, openNodePage, showOnMap, useNav, type NodePage } from "../lib/nav.js";
 import { heardAt, isAdmin, kindLabel } from "../lib/nodes.js";
+import { isNodeSpooler, nodeRoleLabel, startCatchup, useSpoolerStore } from "../lib/spooler.js";
 import { forgetPassword, hasSavedPassword, useSavedPasswords } from "../lib/secrets.js";
 import { session, useSession } from "../lib/session.js";
 import { act, toast } from "../lib/toast.js";
@@ -17,7 +18,7 @@ import { showMenu, type MenuItem } from "../ui/Menu.js";
 import { Avatar } from "./Avatar.js";
 import { ChatNotices } from "./ChatNotices.js";
 import { HeroName } from "./HeroName.js";
-import { AirIcon, ChartIcon, ChatIcon, CheckIcon, CopyIcon, EditIcon, LockIcon, MapIcon, MoreIcon, NodesIcon, PowerIcon, ShieldIcon, SlidersIcon, StarFilledIcon, StarIcon, TerminalIcon, TrashIcon, UsersIcon, CloseIcon } from "./Icons.js";
+import { AirIcon, ChartIcon, ChatIcon, CheckIcon, CopyIcon, EditIcon, LockIcon, MapIcon, MoreIcon, NodesIcon, PowerIcon, ShieldIcon, SlidersIcon, SpoolerIcon, StarFilledIcon, StarIcon, TerminalIcon, TrashIcon, UsersIcon, CloseIcon } from "./Icons.js";
 import { NodeReadings } from "./NodeReadings.js";
 import { ClockRow } from "./node/Clock.js";
 import { QueuePill } from "./node/QueuePill.js";
@@ -64,6 +65,7 @@ export function nodePages(type: number): NodePage[] {
  */
 export function Profile({ contactKey, chrome, sheet = false }: { contactKey: string; chrome: Chrome; sheet?: boolean | undefined }) {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const saved = useSavedPasswords();
   // Beside the map, or in a phone's sheet under it, the node is on it already; beside a node's page, which a
   // neighbour's profile opens from, it is not.
@@ -110,6 +112,8 @@ export function Profile({ contactKey, chrome, sheet = false }: { contactKey: str
   const heard = heardAt(contact) || null;
   const owner = state.ownerInfo[key];
   const nodeMcrs = state.nodeMcrs[key];
+  const spooler = isNodeSpooler(state, key, spoolerSnap);
+  const canCatchup = spooler && hasSpoolerClientFeature(state.mcrs);
 
   const cli = (command: string, done: string) => () =>
     void act(async () => {
@@ -192,7 +196,7 @@ export function Profile({ contactKey, chrome, sheet = false }: { contactKey: str
         />
       }
     >
-      <Hero sheet={sheet} name={name} type={contact.type} lines={[t("mesh.profile.kindHeard", { kind: kindLabel(contact.type), time: agoPhrase(heard) }), where]} tools={sheet ? star : null} status={sheet ? queue : null} />
+      <Hero sheet={sheet} name={name} type={contact.type} spooler={spooler} lines={[t("mesh.profile.kindHeard", { kind: nodeRoleLabel(state, contact, spoolerSnap), time: agoPhrase(heard) }), where]} tools={sheet ? star : null} status={sheet ? queue : null} />
 
       {contact.unsaved ? <NotOnRadio contactKey={key} /> : null}
 
@@ -203,6 +207,12 @@ export function Profile({ contactKey, chrome, sheet = false }: { contactKey: str
             {t("mesh.message")}
           </button>
         ) : null}
+        {canCatchup ? (
+          <button type="button" className="hero-act primary" disabled={!online} onClick={() => void act(() => startCatchup(key), t("mesh.profile.catchupStarted", { name }))}>
+            <SpoolerIcon size={18} />
+            {t("mesh.profile.catchup")}
+          </button>
+        ) : null}
         {node ? (
           signedIn ? (
             <button type="button" className="hero-act" onClick={signedMenu}>
@@ -210,7 +220,7 @@ export function Profile({ contactKey, chrome, sheet = false }: { contactKey: str
               {admin ? t("mesh.profile.admin") : t("mesh.profile.signedIn")}
             </button>
           ) : (
-            <button type="button" className={["hero-act", routed ? "" : "primary"].join(" ")} disabled={!online} onClick={() => setAsk("signin")}>
+            <button type="button" className={["hero-act", routed || canCatchup ? "" : "primary"].join(" ")} disabled={!online} onClick={() => setAsk("signin")}>
               <LockIcon size={18} />
               {t("mesh.profile.signIn")}
             </button>
@@ -356,7 +366,7 @@ function Frame({ sheet, head, children }: { sheet: boolean; head: React.ReactNod
  * goes under the lines there, not beside the name: a phone has room for
  * the name or for the pill, not for both in one row.
  */
-function Hero({ sheet, name, type, lines, tools, status }: { sheet: boolean; name: string; type: number; lines: string[]; tools?: React.ReactNode; status?: React.ReactNode }) {
+function Hero({ sheet, name, type, spooler = false, lines, tools, status }: { sheet: boolean; name: string; type: number; spooler?: boolean | undefined; lines: string[]; tools?: React.ReactNode; status?: React.ReactNode }) {
   const text = lines.filter(Boolean).map((line) => (
     <span key={line} className="muted">
       {line}
@@ -365,14 +375,14 @@ function Hero({ sheet, name, type, lines, tools, status }: { sheet: boolean; nam
   if (!sheet)
     return (
       <div className="hero">
-        <Avatar name={name} type={type} size={68} />
+        <Avatar name={name} type={type} size={68} spooler={spooler} />
         <HeroName name={name} label={t("common.copyName")} />
         {text}
       </div>
     );
   return (
     <div className="hero side">
-      <Avatar name={name} type={type} size={44} />
+      <Avatar name={name} type={type} size={44} spooler={spooler} />
       <div className="hero-text">
         <HeroName name={name} label={t("common.copyName")} />
         {text}

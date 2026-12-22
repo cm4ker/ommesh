@@ -33,6 +33,7 @@ import { NodeCanvas, type LatLon } from "../lib/nodeCanvas.js";
 import type { Fix } from "../lib/phonePosition.js";
 import type { MenuAt } from "../lib/press.js";
 import { useSession } from "../lib/session.js";
+import { spoolerKeySet, useSpoolerStore } from "../lib/spooler.js";
 import { tileAttribution } from "../lib/tiles.js";
 import { toast } from "../lib/toast.js";
 import { IconButton } from "../ui/Button.js";
@@ -521,6 +522,8 @@ let lastView: { center: [number, number]; zoom: number; bearing: number } | null
 
 export default function MapView({ selected, onSelect, onGroup, filter, coverBottom = 0, coverTop = 0, coverRight = 0, zoomButtons = false, overlay = EMPTY_OVERLAY, onLeg, onHold, onHandleDrop, onHears, hearsOn = false, onHearsHold, fit = null, phone = null, putHere = null, onLocate, dots = null, tiles = null, pickedDot = null, onDot, follow = null, recording = false, top = null, coverage = null, coverageOn = false, coverageLoading = false, onCoverageToggle, pickedCell = null, onCoverageCell }: MapProps) {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
+  const spoolers = useMemo(() => spoolerKeySet(state, spoolerSnap), [state.contacts, state.nodeMcrs, state.nodeSettings, spoolerSnap.stats]);
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibre | null>(null);
   const nodes = useRef<NodeCanvas | null>(null);
@@ -963,8 +966,8 @@ export default function MapView({ selected, onSelect, onGroup, filter, coverBott
 
   // The nodes: handed to the canvas, which groups them for the zoom and paints them.
   useEffect(() => {
-    nodes.current?.setData({ nodes: shown, selected, numbers, heard, apart: ends, grouping, self });
-  }, [shown, selected, numbers, heard, ends, grouping, self]);
+    nodes.current?.setData({ nodes: shown, selected, numbers, heard, apart: ends, spoolers, grouping, self });
+  }, [shown, selected, numbers, heard, ends, spoolers, grouping, self]);
 
   // This radio, kept as one marker so its pulse is not restarted by every change.
   useEffect(() => {

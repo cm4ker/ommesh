@@ -528,7 +528,47 @@
   "multipart.badgePartial": "{received}/{total} pts",
   "multipart.detailsComplete": "Assembled from {total} parts",
   "multipart.detailsPartial": "Received {received} of {total} parts",
-  "multipart.arrivedOrder": "arrived #{order}"
+  "multipart.arrivedOrder": "arrived #{order}",
+  "catchup.button": "Archive",
+  "catchup.sheetTitle": "Catch up from archive",
+  "catchup.sheetHint": "Pick a repeater-spooler: the companion will pull missed direct and channel messages.",
+  "catchup.knownSpoolers": "Repeater-spoolers",
+  "catchup.otherRepeaters": "Other repeaters",
+  "catchup.none": "No repeaters in contacts yet.",
+  "catchup.mainBadge": "main",
+  "catchup.active": "Archive {name}: page {page}, +{rx}",
+  "catchup.activeRem": "Archive {name}: page {page}, +{rx} ({rem} left)",
+  "catchup.starting": "Requesting archive from {name}…",
+  "catchup.stop": "Stop",
+  "catchup.done": {
+    "one": "Loaded {count} message from {name}",
+    "other": "Loaded {count} messages from {name}"
+  },
+  "catchup.doneEmpty": "No new messages in {name}'s archive",
+  "catchup.gap": "some older history was overwritten",
+  "catchup.deferred": {
+    "one": "{count} deferred",
+    "other": "{count} deferred"
+  },
+  "catchup.retry": "Retry",
+  "catchup.recovered": {
+    "one": "Recovered {count} message",
+    "other": "Recovered {count} messages"
+  },
+  "catchup.suggest": "You were offline for {span}. Check {name}'s archive?",
+  "catchup.fetch": "Fetch",
+  "catchup.awayMins": {
+    "one": "{count} min",
+    "other": "{count} min"
+  },
+  "catchup.awayHours": {
+    "one": "{count} h",
+    "other": "{count} h"
+  },
+  "catchup.awayDays": {
+    "one": "{count} d",
+    "other": "{count} d"
+  }
 }
 
 

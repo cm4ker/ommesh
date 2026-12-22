@@ -1,5 +1,5 @@
 import type { SVGProps } from "react";
-import { LOCK_GLYPH, REPEATER_GLYPH, ROOM_GLYPH, SENSOR_GLYPH, UNLOCK_GLYPH } from "../lib/glyphs.js";
+import { LOCK_GLYPH, REPEATER_GLYPH, ROOM_GLYPH, SENSOR_GLYPH, SPOOLER_GLYPH, UNLOCK_GLYPH } from "../lib/glyphs.js";
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -72,6 +72,7 @@ export const PlusIcon = icon('<path d="M12 5v14M5 12h14"/>');
 export const TrashIcon = icon('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>');
 export const CopyIcon = icon('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>');
 export const RepeaterIcon = icon(REPEATER_GLYPH);
+export const SpoolerIcon = icon(SPOOLER_GLYPH);
 export const RoomIcon = icon(ROOM_GLYPH);
 export const SensorIcon = icon(SENSOR_GLYPH);
 export const PersonIcon = icon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/>');

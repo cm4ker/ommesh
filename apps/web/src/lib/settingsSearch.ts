@@ -18,6 +18,8 @@ export interface SettingContext {
   wifi: boolean;
   /** The radio advertises companion sound & light alerts (MCEP ALERTS feature). */
   alerts?: boolean;
+  /** The radio advertises companion MCSP offline catch-up client (MCEP SPOOLER_CLIENT feature). */
+  spooler?: boolean;
   /** The radio runs console lines of its own (protocol 14, or Smart UI). */
   console: boolean;
   /** This phone can share its radio with a computer, and is on Bluetooth to it. */
@@ -46,6 +48,7 @@ const PAGES: Partial<Record<RadioPage, { title: Key; parent?: RadioPage; when?: 
   name: { title: "radio.titles.name" },
   frequency: { title: "radio.titles.frequency" },
   companionAlerts: { title: "radio.titles.companionAlerts", when: (c) => Boolean(c.alerts) },
+  spooler: { title: "radio.titles.spooler", when: (c) => Boolean(c.spooler) },
   readings: { title: "radio.titles.readings" },
   contacts: { title: "radio.titles.contacts" },
   removed: { title: "radio.titles.removed", parent: "contacts" },
@@ -99,6 +102,7 @@ export const SETTINGS: readonly Setting[] = [
   { page: "frequency", label: "radio.region.title", group: "radio.frequency.network", words: "radio.search.words.region", when: (c) => regionSupport(c.device).radio },
 
   { page: "companionAlerts", words: "radio.search.words.companionAlerts", when: (c) => Boolean(c.alerts) },
+  { page: "spooler", words: "radio.search.words.spooler", when: (c) => Boolean(c.spooler) },
 
   { page: "readings", words: "radio.search.words.readings" },
 

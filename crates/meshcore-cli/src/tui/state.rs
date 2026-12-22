@@ -1,13 +1,17 @@
 //! TUI application state, 7-tab navigation, desktop-parity models, and background task results.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use meshcore_domain::cli::{suggest, CliContext, CliTarget, Suggestions};
 use meshcore_domain::routing::{candidates_of_hash, RoutingContact, RoutingUiSnapshot};
 use meshcore_protocol::codes::{
-    ADV_TYPE_CHAT, ADV_TYPE_ROOM, CONTACT_FLAG_FAVOURITE, OUT_PATH_UNKNOWN,
+    ADV_TYPE_CHAT, ADV_TYPE_REPEATER, ADV_TYPE_ROOM, CONTACT_FLAG_FAVOURITE, OUT_PATH_UNKNOWN,
+};
+use meshcore_protocol::mcrs::{
+    parse_catchup_status, parse_spooler_acl, parse_spooler_stats, CatchupStatus, SpoolerStats,
+    FEAT_SPOOLER,
 };
 use meshcore_session::session::AlertStatus;
 use meshcore_session::{
@@ -91,6 +95,7 @@ pub enum MeshSubView {
     Neighbours,
     StatsSensors,
     AccessInfo,
+    Archive,
 }
 
 impl MeshSubView {
@@ -100,6 +105,7 @@ impl MeshSubView {
         Self::Neighbours,
         Self::StatsSensors,
         Self::AccessInfo,
+        Self::Archive,
     ];
 
     pub fn label(self) -> &'static str {
@@ -109,6 +115,7 @@ impl MeshSubView {
             Self::Neighbours => "Neighbours",
             Self::StatsSensors => "Stats & Sensors",
             Self::AccessInfo => "Access & Info",
+            Self::Archive => "Archive",
         }
     }
 
@@ -622,8 +629,15 @@ pub struct AppState {
     pub mesh_selected: usize,
     pub mesh_search_active: bool,
     pub mesh_query: ContactQuery,
+    pub mesh_spoolers_only: bool,
     pub mesh_subview: MeshSubView,
     pub mesh_detail_scroll: u16,
+
+    // Unified Repeater · Spooler (`MCSP` v2.1) live TUI caches
+    pub spooler_stats: BTreeMap<String, SpoolerStats>,
+    pub spooler_acl: BTreeMap<String, Vec<String>>,
+    pub catchup_status: Option<CatchupStatus>,
+    pub catchup_peer_name: Option<String>,
 
     // 3:Console state
     pub console_target: ConsoleTarget,
@@ -717,8 +731,13 @@ impl AppState {
             mesh_selected: 0,
             mesh_search_active: false,
             mesh_query,
+            mesh_spoolers_only: false,
             mesh_subview: MeshSubView::Overview,
             mesh_detail_scroll: 0,
+            spooler_stats: BTreeMap::new(),
+            spooler_acl: BTreeMap::new(),
+            catchup_status: None,
+            catchup_peer_name: None,
             console_target: ConsoleTarget::OwnRadio,
             console_input: String::new(),
             console_input_active: false,
@@ -1008,9 +1027,45 @@ impl AppState {
 
     // ---- 2:Mesh helpers ----
 
+    /// True when a repeater advertises MCEP `FEAT_SPOOLER` (`0x18`) or reported active/pending archive stats.
+    pub fn is_node_spooler(&self, key_hex: &str) -> bool {
+        let is_repeater = self
+            .snapshot
+            .contacts
+            .iter()
+            .any(|c| c.public_key.eq_ignore_ascii_case(key_hex) && c.kind == ADV_TYPE_REPEATER);
+        if !is_repeater {
+            return false;
+        }
+        if self
+            .snapshot
+            .node_mcrs
+            .get(key_hex)
+            .is_some_and(|m| m.features.iter().any(|f| f.id == FEAT_SPOOLER && f.version >= 1))
+        {
+            return true;
+        }
+        self.spooler_stats
+            .get(key_hex)
+            .is_some_and(|s| s.enabled || s.needs_format)
+    }
+
     pub fn filtered_mesh(&self) -> FilteredContacts {
         let now_secs = (now_ms() / 1000).max(0) as u32;
-        filter_and_sort_contacts(&self.snapshot, &self.mesh_query, &[], now_secs)
+        let mut res = filter_and_sort_contacts(&self.snapshot, &self.mesh_query, &[], now_secs);
+        if self.mesh_spoolers_only {
+            let mut kept = Vec::new();
+            let mut kept_idx = Vec::new();
+            for (c, idx) in res.contacts.into_iter().zip(res.indices.into_iter()) {
+                if self.is_node_spooler(&c.public_key) {
+                    kept.push(c);
+                    kept_idx.push(idx);
+                }
+            }
+            res.contacts = kept;
+            res.indices = kept_idx;
+        }
+        res
     }
 
     pub fn selected_node(&self) -> Option<ContactRecord> {
@@ -1329,6 +1384,39 @@ impl AppState {
             RuntimeEvent::Snapshot(snap) => {
                 let was_ready = self.snapshot.status == SessionStatus::Ready;
                 self.snapshot = *snap;
+                // Extract any fresh Spooler/Catch-Up CLI replies automatically.
+                for (key, entries) in &self.snapshot.consoles {
+                    for entry in entries.iter().rev().take(6) {
+                        let Some(reply) = entry.reply.as_deref() else {
+                            continue;
+                        };
+                        if entry.command.trim() == "spooler stats" {
+                            if let Some(st) = parse_spooler_stats(reply) {
+                                self.spooler_stats.insert(key.clone(), st);
+                                break;
+                            }
+                        }
+                    }
+                    for entry in entries.iter().rev().take(6) {
+                        let Some(reply) = entry.reply.as_deref() else {
+                            continue;
+                        };
+                        if entry.command.trim() == "spooler acl list" {
+                            if let Some(acl) = parse_spooler_acl(reply) {
+                                self.spooler_acl.insert(key.clone(), acl);
+                                break;
+                            }
+                        }
+                    }
+                }
+                for entry in self.snapshot.own_console.iter().rev().take(6) {
+                    if entry.command.trim() == "catchup status" {
+                        if let Some(st) = entry.reply.as_deref().and_then(parse_catchup_status) {
+                            self.catchup_status = Some(st);
+                            break;
+                        }
+                    }
+                }
                 let convs = self.conversations();
                 if !convs.is_empty() && self.chat_selected >= convs.len() {
                     self.chat_selected = convs.len() - 1;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AdvType, NoReplyError, TelemMode, type BatterySample, type ContactRecord, type CoreStats, type LppReading, type NodeStats, type RadioStats, type ReadingLine } from "@meshnet/meshcore";
+import { AdvType, hasSpoolerClientFeature, isMeshCoreRsVersion, NoReplyError, TelemMode, type BatterySample, type ContactRecord, type CoreStats, type LppReading, type NodeStats, type RadioStats, type ReadingLine } from "@meshnet/meshcore";
 import { errorText } from "../i18n/errors.js";
 import { locale, t, type Key } from "../i18n/index.js";
 import { BATTERY_TYPES, batteryTypeLabel, setBatteryType, useChosenBatteryType } from "../lib/batteryType.js";
@@ -8,6 +8,7 @@ import { openNodePage, push, showOnMap } from "../lib/nav.js";
 import { useRemoteWait } from "../lib/remoteWait.js";
 import { useNow } from "../lib/routes.js";
 import { session, useSession } from "../lib/session.js";
+import { isNodeSpooler, refreshSpoolerStats, startCatchup, useSpoolerStore } from "../lib/spooler.js";
 import { reach } from "../lib/privacy.js";
 import { useFollowStatus } from "../lib/followPhone.js";
 import { act, toast } from "../lib/toast.js";
@@ -231,6 +232,7 @@ function airTiles(stats: NodeStats, noise: { values: number[]; times: number[] }
  */
 export function NodeReadings({ contact }: { contact: ContactRecord }) {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const key = contact.key;
   const name = contact.name || contact.prefix;
   const online = state.status === "ready";
@@ -243,7 +245,7 @@ export function NodeReadings({ contact }: { contact: ContactRecord }) {
   const now = useNow(30_000);
   const telemetryWait = useRemoteWait(key, "telemetry");
   const statusWait = useRemoteWait(key, "status");
-  const [pending, setPending] = useState<{ status: boolean; telemetry: boolean }>({ status: false, telemetry: false });
+  const [pending, setPending] = useState<{ status: boolean; telemetry: boolean; spooler: boolean }>({ status: false, telemetry: false, spooler: false });
   // When the node last let a request go unanswered; an answer that comes after, however late, ends it.
   const [silentAt, setSilentAt] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
@@ -296,6 +298,50 @@ export function NodeReadings({ contact }: { contact: ContactRecord }) {
   // The sensors' group dates from its own answer; before one, from the status that brought the battery.
   const sensorsAt = telemetry?.at ?? battery?.at;
   const noise = (state.statusHistory[key] ?? []).flatMap((s) => (s.noiseFloor !== undefined ? [{ at: s.at, dbm: s.noiseFloor }] : []));
+  const sp = spoolerSnap.stats[key];
+  const isSpooler = isNodeSpooler(state, key, spoolerSnap);
+  const showSpoolerCard =
+    contact.type === AdvType.Repeater &&
+    (isSpooler || sp !== undefined || state.nodeMcrs[key] !== undefined || isMeshCoreRsVersion(state.ownerInfo[key]?.firmware));
+  const askSpooler = async () => {
+    setPending((p) => ({ ...p, spooler: true }));
+    try {
+      await refreshSpoolerStats(key);
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setPending((p) => ({ ...p, spooler: false }));
+    }
+  };
+  const spTiles: Tile[] = sp
+    ? [
+        {
+          id: "sp-total",
+          label: t("node.spooler.total"),
+          value: n(sp.dm + sp.grp),
+          sub: t("node.spooler.dmGrp", { dm: sp.dm, grp: sp.grp }),
+        },
+        {
+          id: "sp-fill",
+          label: t("node.spooler.fill"),
+          value: String(sp.fillPct),
+          unit: t("node.unit.percent"),
+          sub: t("node.spooler.ttlValue", { hours: sp.ttlH }),
+          low: sp.needsFormat || sp.fillPct >= 90,
+        },
+        {
+          id: "sp-served",
+          label: t("node.spooler.served"),
+          value: n(sp.served),
+        },
+        {
+          id: "sp-mode",
+          label: t("node.spooler.mode"),
+          value: sp.needsFormat ? t("node.spooler.needsFormatShort") : sp.enabled ? (sp.mode === "acl" ? t("node.spooler.modeAcl") : t("node.spooler.modePublic")) : t("node.spooler.disabled"),
+          low: sp.needsFormat,
+        },
+      ]
+    : [];
   return (
     <>
       <Group title={sensorsAt ? t("node.readings.sensorsAgo", { time: ago(sensorsAt, now) }) : t("node.readings.sensors")}>
@@ -309,6 +355,34 @@ export function NodeReadings({ contact }: { contact: ContactRecord }) {
         {stats ? <PacketsAndSignal stats={stats} /> : null}
         <ActionRow label={status ? t("node.readings.refresh") : t("node.readings.ask")} hint={t("node.readings.statsHint")} value={statusValue} air busy={statusBusy} disabled={!online || statusBusy} onClick={askStatus} />
       </Group>
+      {showSpoolerCard ? (
+        <Group
+          title={sp ? t("node.spooler.titleAgo", { time: ago(sp.at, now) }) : t("node.spooler.title")}
+          note={sp?.needsFormat ? t("node.spooler.needsFormat") : sp && sp.enabled && !sp.timesync ? t("node.spooler.noClock") : undefined}
+        >
+          {spTiles.length > 0 ? <TileGrid tiles={spTiles} name={name} /> : null}
+          {isSpooler && hasSpoolerClientFeature(state.mcrs) ? (
+            <ActionRow
+              label={t("node.spooler.catchupRow")}
+              hint={t("node.spooler.catchupHint")}
+              air
+              disabled={!online}
+              onClick={() => void act(() => startCatchup(key), t("mesh.profile.catchupStarted", { name }))}
+            />
+          ) : null}
+          {login?.ok ? (
+            <ActionRow
+              label={sp ? t("node.readings.refresh") : t("node.spooler.askStats")}
+              hint={t("node.spooler.statsHint")}
+              value={sp ? clockPast(sp.at, now) : undefined}
+              air
+              busy={pending.spooler}
+              disabled={!online || pending.spooler}
+              onClick={() => void askSpooler()}
+            />
+          ) : null}
+        </Group>
+      ) : null}
       {sheet}
     </>
   );

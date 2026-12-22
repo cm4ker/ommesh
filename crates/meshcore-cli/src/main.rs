@@ -354,6 +354,75 @@ pub enum Commands {
         #[command(subcommand)]
         action: ToolsCommand,
     },
+
+    /// Pull missed offline messages from a Repeater · Spooler (`MCSP` v2.1)
+    Catchup {
+        #[command(subcommand)]
+        action: Option<CatchupCommand>,
+    },
+
+    /// Inspect or administer a remote Repeater · Spooler offline archive
+    Spooler {
+        #[command(subcommand)]
+        action: SpoolerCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CatchupCommand {
+    /// Read live companion catch-up status (`catchup status`)
+    Status,
+    /// Start catch-up against a repeater-spooler (by contact name, hex prefix, or default)
+    Start {
+        /// Repeater-spooler name or hex key prefix (optional)
+        peer: Option<String>,
+    },
+    /// Stop the active companion catch-up session
+    Stop,
+    /// Retry deferred catch-up items awaiting a missing contact/channel key
+    Retry,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SpoolerCommand {
+    /// Show repeater archive statistics (`spooler stats`)
+    Stats { node: String },
+    /// Enable repeater message archive (`set spooler on`)
+    On { node: String },
+    /// Disable repeater message archive (`set spooler off`)
+    Off { node: String },
+    /// Set archive access mode (`public` or `acl`)
+    Mode { node: String, mode: String },
+    /// Set message retention TTL in hours (`1..720`)
+    Ttl { node: String, hours: u32 },
+    /// Format dedicated archive flash partition (`spooler format`, requires `--yes`)
+    Format {
+        node: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Clear all stored messages and advance archive epoch (`spooler clear`, requires `--yes`)
+    Clear {
+        node: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Manage read-only Spooler ACL entries (`spooler acl ...`)
+    Acl {
+        node: String,
+        #[command(subcommand)]
+        action: Option<SpoolerAclCommand>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SpoolerAclCommand {
+    /// List allowed client prefixes
+    List,
+    /// Add a contact (by name or 64-hex key) to the read-only Spooler ACL
+    Add { target: String },
+    /// Remove a contact (by name or 64-hex key) from the read-only Spooler ACL
+    Del { target: String },
 }
 
 #[derive(Subcommand, Debug)]

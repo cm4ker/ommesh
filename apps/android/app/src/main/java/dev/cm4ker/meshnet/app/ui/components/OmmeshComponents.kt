@@ -283,6 +283,7 @@ fun OmmeshAvatar(
     nodeType: Int = 1,
     channel: ChannelAccess? = null,
     overrideIcon: ImageVector? = null,
+    spooler: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val c = LocalOmmeshColors.current
@@ -293,41 +294,59 @@ fun OmmeshAvatar(
     val iconSize = size * 0.55f
 
     Box(
-        modifier = modifier
-            .size(size)
-            .background(bg, shape)
-            .let { m -> if (isLcd) m.border(2.dp, c.text, shape) else m },
+        modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        when {
-            overrideIcon != null -> OmmeshIcon(overrideIcon, tint = fg, size = iconSize)
-            channel == ChannelAccess.PRIVATE -> OmmeshIcon(OmmeshIcons.Lock, tint = fg, size = iconSize)
-            channel == ChannelAccess.KEYLESS -> OmmeshIcon(OmmeshIcons.Unlock, tint = fg, size = iconSize)
-            channel == ChannelAccess.PUBLIC -> Text(
-                text = "#",
-                color = fg,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            nodeType == 2 -> OmmeshIcon(OmmeshIcons.Repeater, tint = fg, size = iconSize)
-            nodeType == 3 -> OmmeshIcon(OmmeshIcons.Room, tint = fg, size = iconSize)
-            nodeType == 4 -> OmmeshIcon(OmmeshIcons.Sensor, tint = fg, size = iconSize)
-            else -> {
-                val emoji = remember(name) { trailingEmoji(name) }
-                if (emoji != null) {
-                    Text(
-                        text = emoji,
-                        fontSize = (size.value * 0.52f).sp
-                    )
-                } else {
-                    Text(
-                        text = remember(name) { initials(name) },
-                        color = fg,
-                        fontSize = (size.value * 0.38f).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.02.sp
-                    )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .background(bg, shape)
+                .let { m -> if (isLcd) m.border(2.dp, c.text, shape) else m },
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                overrideIcon != null -> OmmeshIcon(overrideIcon, tint = fg, size = iconSize)
+                channel == ChannelAccess.PRIVATE -> OmmeshIcon(OmmeshIcons.Lock, tint = fg, size = iconSize)
+                channel == ChannelAccess.KEYLESS -> OmmeshIcon(OmmeshIcons.Unlock, tint = fg, size = iconSize)
+                channel == ChannelAccess.PUBLIC -> Text(
+                    text = "#",
+                    color = fg,
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                nodeType == 2 -> OmmeshIcon(OmmeshIcons.Repeater, tint = fg, size = iconSize)
+                nodeType == 3 -> OmmeshIcon(OmmeshIcons.Room, tint = fg, size = iconSize)
+                nodeType == 4 -> OmmeshIcon(OmmeshIcons.Sensor, tint = fg, size = iconSize)
+                else -> {
+                    val emoji = remember(name) { trailingEmoji(name) }
+                    if (emoji != null) {
+                        Text(
+                            text = emoji,
+                            fontSize = (size.value * 0.52f).sp
+                        )
+                    } else {
+                        Text(
+                            text = remember(name) { initials(name) },
+                            color = fg,
+                            fontSize = (size.value * 0.38f).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.02.sp
+                        )
+                    }
                 }
+            }
+        }
+        if (spooler && nodeType == 2) {
+            val badgeSize = (size * 0.40f).coerceAtLeast(14.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(badgeSize)
+                    .background(c.accent, CircleShape)
+                    .border(1.75.dp, c.bg, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                OmmeshIcon(OmmeshIcons.Down, tint = c.accentContrast, size = badgeSize * 0.62f)
             }
         }
     }
@@ -2131,6 +2150,18 @@ fun nodeKindRu(type: Int): String = when (type) {
     3 -> OmmeshI18n.t("mesh.kind.room")
     4 -> OmmeshI18n.t("mesh.kind.sensor")
     else -> OmmeshI18n.t("mesh.kind.node")
+}
+
+fun nodeRoleLabel(
+    snapshot: dev.cm4ker.meshnet.app.model.SessionSnapshot?,
+    contact: dev.cm4ker.meshnet.app.model.ContactRecord,
+    lang: String = OmmeshI18n.currentLang
+): String = when {
+    contact.type == 2 && dev.cm4ker.meshnet.app.model.SpoolerParsers.isSpoolerOnly(snapshot, contact) ->
+        OmmeshI18n.t("mesh.kind.spooler", lang = lang)
+    contact.type == 2 && dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, contact) ->
+        OmmeshI18n.t("mesh.kind.repeaterSpooler", lang = lang)
+    else -> nodeKindRu(contact.type)
 }
 
 /** Exact port of `apps/web/src/lib/format.ts#ago` ("только что"/"just now", "5 мин"/"5 min", "3 ч"/"3 h", "2 дн."/"2 d", or date). */

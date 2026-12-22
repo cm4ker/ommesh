@@ -57,6 +57,8 @@ export const McepFeatureId = {
   AlertFocus: 0x15,
   AlertReminder: 0x16,
   TxQueue: 0x17,
+  Spooler: 0x18,
+  SpoolerClient: 0x19,
 } as const;
 
 export const TxQueueState = { Waiting: 1, Sent: 2, Expired: 3, Failed: 4 } as const;
@@ -200,6 +202,62 @@ export interface PeerDataFrame {
   timestamp: number;
   appId: number;
   payload: Uint8Array;
+}
+
+export type SpoolerMode = "public" | "acl";
+
+export interface SpoolerStats {
+  enabled: boolean;
+  mode: SpoolerMode;
+  epoch: number;
+  dm: number;
+  grp: number;
+  served: number;
+  ttlH: number;
+  fillPct: number;
+  needsFormat: boolean;
+  timesync: boolean;
+}
+
+export interface SpoolerState {
+  enabled: boolean;
+  mode: SpoolerMode;
+  needsFormat: boolean;
+}
+
+export interface CatchupStatus {
+  active: boolean;
+  page: number;
+  ram: number;
+  flash: number;
+  gap: boolean;
+  deferred: number;
+  rxItems: number;
+  remaining: number;
+}
+
+export function hasSpoolerFeature(info: McrsInfo | null | undefined): boolean {
+  return hasMcepFeature(info, McepFeatureId.Spooler, 1);
+}
+
+export function hasSpoolerClientFeature(info: McrsInfo | null | undefined): boolean {
+  return hasMcepFeature(info, McepFeatureId.SpoolerClient, 1);
+}
+
+export function parseSpoolerStats(raw: string): SpoolerStats | null {
+  return (wasm.parseSpoolerStats(raw) as SpoolerStats | null) ?? null;
+}
+
+export function parseSpoolerState(raw: string): SpoolerState | null {
+  return (wasm.parseSpoolerState(raw) as SpoolerState | null) ?? null;
+}
+
+export function parseSpoolerAcl(raw: string): string[] | null {
+  return (wasm.parseSpoolerAcl(raw) as string[] | null) ?? null;
+}
+
+export function parseCatchupStatus(raw: string): CatchupStatus | null {
+  return (wasm.parseCatchupStatus(raw) as CatchupStatus | null) ?? null;
 }
 
 export function encodeSendPeerDataBody(

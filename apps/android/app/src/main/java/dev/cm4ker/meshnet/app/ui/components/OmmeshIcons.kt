@@ -159,6 +159,19 @@ object OmmeshIcons {
         strokeIcon("ChevronUp", strokePaths = listOf("M7 14l5-5 5 5"))
     }
 
+    /** Variant A: inbox tray with downward arrow matching `SPOOLER_GLYPH`. */
+    val Spooler: ImageVector by lazy {
+        strokeIcon(
+            "Spooler",
+            strokePaths = listOf(
+                "M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
+                "M4 13h4.5l1.5 2h4l1.5-2H20",
+                "M12 4v7.5",
+                "M8.8 8.5 12 11.7l3.2-3.2"
+            )
+        )
+    }
+
     val Sort: ImageVector by lazy {
         strokeIcon("Sort", strokePaths = listOf("M4 7h16", "M7 12h10", "M10 17h4"))
     }

@@ -253,6 +253,7 @@ enum class NodeKindFilter(val id: String, val labelKey: String) {
     YOURS("yours", "mesh.filter.yours"),
     PEOPLE("people", "mesh.filter.people"),
     REPEATERS("repeaters", "mesh.filter.repeaters"),
+    SPOOLERS("spoolers", "mesh.filter.spoolers"),
     ROOMS("rooms", "mesh.filter.rooms"),
     SENSORS("sensors", "mesh.filter.sensors");
 
@@ -842,11 +843,12 @@ fun NodesScreen(
         }
     }
     val effectiveSort = if (sortOrder == NodeSortOrder.NEAR && !selfHasPos) NodeSortOrder.RECENT else sortOrder
-    val nodeOrderStrict = remember(snapshot.contacts, snapshot.logins, yoursKeys, query, kindFilter, effectiveSort, pinnedFirst, silentDays, self) {
-        DomainHelpers.filterAndSortNodes(
+    val rustFilterId = if (kindFilter == NodeKindFilter.SPOOLERS) NodeKindFilter.REPEATERS.id else kindFilter.id
+    val nodeOrderStrict = remember(snapshot.contacts, snapshot.logins, snapshot.nodeMcrs, snapshot.consoles, yoursKeys, query, kindFilter, effectiveSort, pinnedFirst, silentDays, self) {
+        val base = DomainHelpers.filterAndSortNodes(
             contacts = snapshot.contacts,
             logins = snapshot.logins,
-            filter = kindFilter.id,
+            filter = rustFilterId,
             sort = effectiveSort.id,
             favouritesFirst = pinnedFirst,
             query = query,
@@ -856,13 +858,16 @@ fun NodesScreen(
             selfLon = if (selfHasPos) self!!.lon else null,
             yoursKeys = yoursKeys
         )
+        if (kindFilter == NodeKindFilter.SPOOLERS) {
+            base.copy(contacts = base.contacts.filter { dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, it) })
+        } else base
     }
-    val nodeOrderAllSilent = remember(snapshot.contacts, snapshot.logins, yoursKeys, query, kindFilter, effectiveSort, pinnedFirst, ui.showSilentTemp, self) {
+    val nodeOrderAllSilent = remember(snapshot.contacts, snapshot.logins, snapshot.nodeMcrs, snapshot.consoles, yoursKeys, query, kindFilter, effectiveSort, pinnedFirst, ui.showSilentTemp, self) {
         if (!ui.showSilentTemp || silentDays == null) null else {
-            DomainHelpers.filterAndSortNodes(
+            val base = DomainHelpers.filterAndSortNodes(
                 contacts = snapshot.contacts,
                 logins = snapshot.logins,
-                filter = kindFilter.id,
+                filter = rustFilterId,
                 sort = effectiveSort.id,
                 favouritesFirst = pinnedFirst,
                 query = query,
@@ -872,6 +877,9 @@ fun NodesScreen(
                 selfLon = if (selfHasPos) self!!.lon else null,
                 yoursKeys = yoursKeys
             )
+            if (kindFilter == NodeKindFilter.SPOOLERS) {
+                base.copy(contacts = base.contacts.filter { dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, it) })
+            } else base
         }
     }
     val filteredNodes = if (ui.showSilentTemp && nodeOrderAllSilent != null) nodeOrderAllSilent.contacts else nodeOrderStrict.contacts
@@ -3218,6 +3226,8 @@ private fun MeshSheetBody(
                                 NodeReadingsMath.lowCharge(batMv, batType ?: "liion")
                             val batApprox = batType == null
                             val isPinnedHighlight = pinnedFirst && ((node.flags and 1) != 0)
+                            val isSpooler = dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, node)
+                            val roleLbl = dev.cm4ker.meshnet.app.ui.components.nodeRoleLabel(snapshot, node, LocalOmmeshLang.current)
                             NodeListRow(
                                 node = node,
                                 selfLat = self?.lat ?: 0.0,
@@ -3229,6 +3239,8 @@ private fun MeshSheetBody(
                                 picking = ui.picking,
                                 picked = node.publicKey in ui.pickedKeys,
                                 isYours = isYours,
+                                isSpooler = isSpooler,
+                                roleLabel = roleLbl,
                                 signedIn = isSignedIn,
                                 notOnRadio = isNotOnRadio,
                                 batteryPct = batPct,
@@ -3505,6 +3517,9 @@ private fun androidx.compose.foundation.layout.BoxScope.MeshProfilePullSheet(
                 },
                 onRestoreContact = {
                     controller?.restoreContact(profileContact.publicKey)
+                },
+                onRunOwnCli = controller?.let { ctrl ->
+                    { cmd -> ctrl.runOwnCli(cmd) }
                 }
             )
         }
@@ -3691,6 +3706,7 @@ private fun MeshFilterBottomSheet(
                         listOf(
                             NodeKindFilter.PEOPLE,
                             NodeKindFilter.REPEATERS,
+                            NodeKindFilter.SPOOLERS,
                             NodeKindFilter.ROOMS,
                             NodeKindFilter.SENSORS
                         ).forEach { k ->
@@ -4612,6 +4628,8 @@ private fun NodeListRow(
     picking: Boolean = false,
     picked: Boolean = false,
     isYours: Boolean = false,
+    isSpooler: Boolean = false,
+    roleLabel: String? = null,
     signedIn: Boolean = false,
     notOnRadio: Boolean = false,
     batteryPct: Int? = null,
@@ -4642,16 +4660,17 @@ private fun NodeListRow(
         }
     }
     val subtitle = remember(
-        node.type, node.lat, node.lon,
+        node.type, roleLabel, node.lat, node.lon,
         selfLat, selfLon, selfHasPos,
         notOnRadio, isYours, signedIn,
         batteryPct, batteryLow, batteryApprox,
         c.textMuted, c.warning, lang
     ) {
+        val kindText = roleLabel ?: nodeKindRu(node.type)
         buildAnnotatedString {
             if (isYours) {
                 withStyle(SpanStyle(color = c.textMuted)) {
-                    append(nodeKindRu(node.type))
+                    append(kindText)
                     append(" · ")
                     append(OmmeshI18n.t(if (signedIn) "mesh.row.signedIn" else "mesh.row.notSignedIn", lang = lang))
                 }
@@ -4681,7 +4700,7 @@ private fun NodeListRow(
                     OmmeshI18n.t("mesh.whereFrom", "distance" to formatDistanceRu(km), "direction" to dir, lang = lang)
                 } else null
                 withStyle(SpanStyle(color = c.textMuted)) {
-                    append(nodeKindRu(node.type))
+                    append(kindText)
                 }
                 if (notOnRadio) {
                     withStyle(SpanStyle(color = c.textMuted)) { append(" · ") }
@@ -4746,7 +4765,8 @@ private fun NodeListRow(
         OmmeshAvatar(
             name = avatarName,
             size = 40.dp,
-            nodeType = node.type
+            nodeType = node.type,
+            spooler = isSpooler
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -6651,6 +6671,26 @@ private fun MeshMapCanvas(
                         val half = repeaterSprites.halfSizePx * scale
                         dstRect.set(item.x - half, item.y - half, item.x + half, item.y + half)
                         nativeCanvas.drawBitmap(sprite, null, dstRect, spritePaint)
+                        if (scale >= 0.6f && dev.cm4ker.meshnet.app.model.SpoolerParsers.isNodeSpooler(snapshot, ct)) {
+                            // Bottom-right accent circular down-arrow badge: keeps top-right clear for route numbers.
+                            val bx = item.x + 8.4f * density * scale
+                            val by = item.y + 8.4f * density * scale
+                            val br = 4.9f * density * scale
+                            shapeFillPaint.color = bgArgb
+                            shapeFillPaint.alpha = 255
+                            nativeCanvas.drawCircle(bx, by, br + 1.4f * density * scale, shapeFillPaint)
+                            shapeFillPaint.color = accentArgb
+                            nativeCanvas.drawCircle(bx, by, br, shapeFillPaint)
+                            shapeStrokePaint.color = accentContrastArgb
+                            shapeStrokePaint.alpha = 255
+                            shapeStrokePaint.strokeWidth = 1.45f * density * scale
+                            shapeStrokePaint.strokeCap = android.graphics.Paint.Cap.ROUND
+                            val dy = 2.2f * density * scale
+                            val aw = 2.0f * density * scale
+                            nativeCanvas.drawLine(bx, by - dy, bx, by + dy, shapeStrokePaint)
+                            nativeCanvas.drawLine(bx - aw, by + 0.1f * density * scale, bx, by + dy, shapeStrokePaint)
+                            nativeCanvas.drawLine(bx + aw, by + 0.1f * density * scale, bx, by + dy, shapeStrokePaint)
+                        }
                     }
                     3 -> {
                         val halfOuter = pinPx * scale

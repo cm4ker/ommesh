@@ -48,6 +48,8 @@ export interface NodeData {
   heard: ReadonlySet<string>;
   /** The nodes the lines over the map lead to, by key: each drawn on its own spot, never gathered with others. */
   apart: ReadonlySet<string>;
+  /** Repeaters known to run the MCSP offline message archive (Spooler), by key. */
+  spoolers?: ReadonlySet<string>;
   grouping: boolean;
   self: LatLon | null;
 }
@@ -524,6 +526,31 @@ export class NodeCanvas {
       ctx.font = g.emoji ? `13px ${pal.font}` : `600 10px ${pal.font}`;
       ctx.fillStyle = stale ? fill : ink;
       ctx.fillText(g.text, 0, g.emoji ? 1 : 0.5);
+    }
+    if (repeater && this.data.spoolers?.has(c.key) && scale >= 0.6) {
+      // Bottom-right accent circular down-arrow badge: keeps top-right clear for route numbers.
+      const bx = 8.4;
+      const by = 8.4;
+      const br = 4.9;
+      ctx.beginPath();
+      ctx.arc(bx, by, br + 1.4, 0, 2 * Math.PI);
+      ctx.fillStyle = pal.bg;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, 2 * Math.PI);
+      ctx.fillStyle = pal.accent;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 2.4);
+      ctx.lineTo(bx, by + 2.1);
+      ctx.moveTo(bx - 2.1, by + 0.1);
+      ctx.lineTo(bx, by + 2.3);
+      ctx.lineTo(bx + 2.1, by + 0.1);
+      ctx.strokeStyle = pal.accentInk;
+      ctx.lineWidth = 1.45;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
     }
     ctx.restore();
 

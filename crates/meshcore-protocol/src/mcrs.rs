@@ -54,6 +54,8 @@ pub const FEAT_ALERT_EXT_LED: u8 = 0x14;
 pub const FEAT_ALERT_FOCUS: u8 = 0x15;
 pub const FEAT_ALERT_REMINDER: u8 = 0x16;
 pub const FEAT_TX_QUEUE: u8 = 0x17;
+pub const FEAT_SPOOLER: u8 = 0x18;
+pub const FEAT_SPOOLER_CLIENT: u8 = 0x19;
 
 // Legacy MCRS v1..v3 capability bits (synthesized from MCEP v4 features for old callers).
 pub const CAP_SCREEN: u32 = 1 << 0;
@@ -417,4 +419,245 @@ pub fn read_peer_data_frame(data: &[u8]) -> Option<PeerDataFrame> {
         app_id,
         payload,
     })
+}
+
+/// Repeater offline message archive (`MCSP` v2.1 Spooler) snapshot from `spooler stats`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpoolerStats {
+    pub enabled: bool,
+    pub mode: String,
+    pub epoch: u32,
+    pub dm: u32,
+    pub grp: u32,
+    pub served: u32,
+    pub ttl_h: u32,
+    pub fill_pct: u32,
+    pub needs_format: bool,
+    pub timesync: bool,
+}
+
+/// Repeater `get spooler` reply (`> on (public)`, `> off (acl)`, `> off (needs_format)`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpoolerState {
+    pub enabled: bool,
+    pub mode: String,
+    pub needs_format: bool,
+}
+
+/// Companion `catchup status` reply (`> act=1 pg=2 ram=10 fl=10 gap=0 def=0 rx=7 rem=5`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatchupStatus {
+    pub active: bool,
+    pub page: u32,
+    pub ram: u32,
+    pub flash: u32,
+    pub gap: bool,
+    pub deferred: u32,
+    pub rx_items: u32,
+    pub remaining: u32,
+}
+
+fn strip_cli_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix('>').map(str::trim).unwrap_or(trimmed)
+}
+
+/// Parses a repeater's `spooler stats` output.
+pub fn parse_spooler_stats(raw: &str) -> Option<SpoolerStats> {
+    let body = strip_cli_prefix(raw);
+    let mut enabled: Option<bool> = None;
+    let mut mode = "public".to_string();
+    let mut epoch = 0u32;
+    let mut dm = 0u32;
+    let mut grp = 0u32;
+    let mut served = 0u32;
+    let mut ttl_h = 72u32;
+    let mut fill_pct = 0u32;
+    let mut needs_format = false;
+    let mut timesync = false;
+    for tok in body.split_whitespace() {
+        let Some((k, v)) = tok.split_once('=') else {
+            continue;
+        };
+        match k {
+            "en" => enabled = Some(v == "1" || v.eq_ignore_ascii_case("true")),
+            "mode" => {
+                mode = if v.eq_ignore_ascii_case("acl") {
+                    "acl".to_string()
+                } else {
+                    "public".to_string()
+                };
+            }
+            "ep" => epoch = v.parse().ok()?,
+            "dm" => dm = v.parse().ok()?,
+            "grp" => grp = v.parse().ok()?,
+            "srv" => served = v.parse().ok()?,
+            "ttl" => ttl_h = v.parse().unwrap_or(ttl_h),
+            "fill" => fill_pct = v.parse::<u32>().unwrap_or(0).min(100),
+            "nf" => needs_format = v == "1" || v.eq_ignore_ascii_case("true"),
+            "ts" => timesync = v == "1" || v.eq_ignore_ascii_case("true"),
+            _ => {}
+        }
+    }
+    Some(SpoolerStats {
+        enabled: enabled?,
+        mode,
+        epoch,
+        dm,
+        grp,
+        served,
+        ttl_h,
+        fill_pct,
+        needs_format,
+        timesync,
+    })
+}
+
+/// Parses a repeater's `get spooler` output.
+pub fn parse_spooler_state(raw: &str) -> Option<SpoolerState> {
+    let body = strip_cli_prefix(raw);
+    let lower = body.to_ascii_lowercase();
+    let enabled = if lower.starts_with("on") {
+        true
+    } else if lower.starts_with("off") {
+        false
+    } else {
+        return None;
+    };
+    let needs_format = lower.contains("needs_format");
+    let mode = if lower.contains("acl") {
+        "acl".to_string()
+    } else {
+        "public".to_string()
+    };
+    Some(SpoolerState {
+        enabled,
+        mode,
+        needs_format,
+    })
+}
+
+/// Parses a repeater's `spooler acl list` output (`> acl=2 aabbccddeeff 112233445566`).
+pub fn parse_spooler_acl(raw: &str) -> Option<Vec<String>> {
+    let body = strip_cli_prefix(raw);
+    let mut tokens = body.split_whitespace();
+    let first = tokens.next()?;
+    let count_str = first.strip_prefix("acl=")?;
+    let _count: usize = count_str.parse().ok()?;
+    let mut out = Vec::new();
+    for tok in tokens {
+        let low = tok.to_ascii_lowercase();
+        if low.len() >= 12 && low.bytes().all(|b| b.is_ascii_hexdigit()) {
+            out.push(low);
+        }
+    }
+    Some(out)
+}
+
+/// Parses a companion's `catchup status` output.
+pub fn parse_catchup_status(raw: &str) -> Option<CatchupStatus> {
+    let body = strip_cli_prefix(raw);
+    let mut active: Option<bool> = None;
+    let mut page = 0u32;
+    let mut ram = 0u32;
+    let mut flash = 0u32;
+    let mut gap = false;
+    let mut deferred = 0u32;
+    let mut rx_items = 0u32;
+    let mut remaining = 0u32;
+    for tok in body.split_whitespace() {
+        let Some((k, v)) = tok.split_once('=') else {
+            continue;
+        };
+        match k {
+            "act" => active = Some(v == "1" || v.eq_ignore_ascii_case("true")),
+            "pg" => page = v.parse().unwrap_or(0),
+            "ram" => ram = v.parse().unwrap_or(0),
+            "fl" => flash = v.parse().unwrap_or(0),
+            "gap" => gap = v != "0" && !v.eq_ignore_ascii_case("false"),
+            "def" => deferred = v.parse().unwrap_or(0),
+            "rx" => rx_items = v.parse().unwrap_or(0),
+            "rem" => remaining = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    Some(CatchupStatus {
+        active: active?,
+        page,
+        ram,
+        flash,
+        gap,
+        deferred,
+        rx_items,
+        remaining,
+    })
+}
+
+#[cfg(test)]
+mod spooler_tests {
+    use super::*;
+
+    #[test]
+    fn parses_spooler_stats_full_and_legacy() {
+        let full = parse_spooler_stats("> en=1 mode=acl ep=3 dm=31 grp=11 srv=94 ttl=48 fill=18 nf=0 ts=1").unwrap();
+        assert_eq!(
+            full,
+            SpoolerStats {
+                enabled: true,
+                mode: "acl".to_string(),
+                epoch: 3,
+                dm: 31,
+                grp: 11,
+                served: 94,
+                ttl_h: 48,
+                fill_pct: 18,
+                needs_format: false,
+                timesync: true,
+            }
+        );
+        let legacy = parse_spooler_stats("> en=0 mode=pub ep=1 dm=0 grp=0 srv=0").unwrap();
+        assert!(!legacy.enabled);
+        assert_eq!(legacy.mode, "public");
+        assert_eq!(legacy.ttl_h, 72);
+        assert!(parse_spooler_stats("ERR: unknown").is_none());
+    }
+
+    #[test]
+    fn parses_spooler_state_and_acl() {
+        assert_eq!(
+            parse_spooler_state("> off (needs_format)").unwrap(),
+            SpoolerState { enabled: false, mode: "public".to_string(), needs_format: true }
+        );
+        assert_eq!(
+            parse_spooler_state("> on (acl)").unwrap(),
+            SpoolerState { enabled: true, mode: "acl".to_string(), needs_format: false }
+        );
+        assert_eq!(
+            parse_spooler_acl("> acl=2 AABBCCDDEEFF 112233445566").unwrap(),
+            vec!["aabbccddeeff".to_string(), "112233445566".to_string()]
+        );
+        assert_eq!(parse_spooler_acl("> acl=0").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn parses_catchup_status() {
+        let st = parse_catchup_status("> act=1 pg=2 ram=10 fl=10 gap=1 def=2 rx=7 rem=5").unwrap();
+        assert_eq!(
+            st,
+            CatchupStatus {
+                active: true,
+                page: 2,
+                ram: 10,
+                flash: 10,
+                gap: true,
+                deferred: 2,
+                rx_items: 7,
+                remaining: 5,
+            }
+        );
+        assert!(parse_catchup_status("Unknown command").is_none());
+    }
 }

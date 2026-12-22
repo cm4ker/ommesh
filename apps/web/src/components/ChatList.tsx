@@ -29,6 +29,7 @@ import { copyName } from "./HeroName.js";
 import { BellIcon, BellOffIcon, CheckIcon, CloseIcon, ChevronDownIcon, CopyIcon, HashIcon, HeartFilledIcon, PersonIcon, MoonIcon, PinIcon, PinOffIcon, PlusIcon, SortIcon, StarFilledIcon, TrashIcon } from "./Icons.js";
 import { marked } from "./Marked.js";
 import { BlankRadioStrip } from "./BackupPage.js";
+import { CatchUpButton, CatchUpStrip } from "./SpoolerUi.js";
 import { NewBuildStrip } from "./NewBuild.js";
 import { NewsStrip } from "./News.js";
 import { NewChat } from "./NewChat.js";
@@ -130,6 +131,7 @@ export function ChatList({ selected }: { selected: string | null }) {
         {/* A phone held sideways has a few rows of height: the field joins the title's line. */}
         {sideways ? field : null}
         <QuietChip />
+        <CatchUpButton />
         <RadioTag />
         <IconButton label={t("chats.newChat.title")} onClick={() => setAdding(true)}>
           <PlusIcon size={20} />
@@ -141,6 +143,7 @@ export function ChatList({ selected }: { selected: string | null }) {
       <NewsStrip />
       <NewBuildStrip />
       <BlankRadioStrip />
+      <CatchUpStrip />
       {rows.length === 0 ? (
         <div className="empty muted">{t("chats.list.empty")}</div>
       ) : q ? (

@@ -1040,6 +1040,7 @@ fun WorkspaceScreen(
                 onRenameContact = { name -> onRenameContact(contact.publicKey, name) },
                 onShareContactOverRadio = { onShareContactOverRadio(contact.publicKey) },
                 onSendCli = { cmd -> onSendCli(contact.publicKey, cmd) },
+                onRunOwnCli = controller?.let { c -> { cmd -> c.runOwnCli(cmd) } },
                 onOpenConsole = {
                     openConsoleKey = contact.publicKey
                     openNodeSubPage = NodeSubPageKind.CONSOLE
@@ -1436,7 +1437,8 @@ fun WorkspaceScreen(
             onRadioTagLongClick = {
                 if (radioSlots.size >= 2) onQuickSwitchRadio()
                 else radioSwitcherOpen = true
-            }
+            },
+            onRunOwnCli = controller?.let { c -> { cmd -> c.runOwnCli(cmd) } }
         )
     }
 

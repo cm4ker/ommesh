@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { MAX_PASSWORD_LEN, NodeCommandError, isCliError, type ContactRecord } from "@meshnet/meshcore";
+import { AdvType, MAX_PASSWORD_LEN, NodeCommandError, isCliError, type ContactRecord } from "@meshnet/meshcore";
 import { errorText } from "../../i18n/errors.js";
 import { t } from "../../i18n/index.js";
 import { tx } from "../../i18n/rich.js";
@@ -25,6 +25,15 @@ import {
 import { degreeText, putPickedPlace, usePickedPlace } from "../../lib/nodePlace.js";
 import { hasSavedPassword, savePassword } from "../../lib/secrets.js";
 import { session, useSession } from "../../lib/session.js";
+import {
+  clearSpoolerArchive,
+  formatSpoolerPartition,
+  refreshSpoolerStats,
+  setSpoolerEnabled,
+  setSpoolerMode,
+  setSpoolerTtl,
+  useSpoolerStore,
+} from "../../lib/spooler.js";
 import { Button } from "../../ui/Button.js";
 import { Confirm } from "../../ui/Dialog.js";
 import { PasswordInput, Section } from "../../ui/Field.js";
@@ -61,8 +70,30 @@ export function Settings({ contact }: { contact: ContactRecord }) {
   const [showCommands, setShowCommands] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [ask, setAsk] = useState<"radio" | "password" | null>(null);
+  const [ask, setAsk] = useState<"radio" | "password" | "spoolerFormat" | "spoolerClear" | null>(null);
   const [password, setPassword] = useState("");
+  const spoolerSnap = useSpoolerStore();
+  const sp = spoolerSnap.stats[key];
+  const [spBusy, setSpBusy] = useState<string | null>(null);
+  const [spTtl, setSpTtl] = useState("");
+
+  useEffect(() => {
+    setSpTtl(sp ? String(sp.ttlH) : "");
+  }, [sp?.ttlH, key]);
+
+  const runSpooler = async (tag: string, fn: () => Promise<unknown>, okNote?: string) => {
+    setSpBusy(tag);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+      if (okNote) setNote(okNote);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSpBusy(null);
+    }
+  };
 
   useEffect(() => {
     setDirty({});
@@ -293,6 +324,100 @@ export function Settings({ contact }: { contact: ContactRecord }) {
           );
         })}
 
+        {contact.type === AdvType.Repeater ? (
+          <Section
+            title={t("node.spooler.settingsTitle")}
+            actions={
+              <>
+                <span className="muted small">{sp ? t("node.settings.readAgo", { time: ago(sp.at) }) : t("node.settings.notRead")}</span>
+                <Button size="sm" busy={spBusy === "read"} disabled={!online || spBusy !== null} onClick={() => void runSpooler("read", () => refreshSpoolerStats(key))}>
+                  {sp ? t("node.settings.readAgain") : t("node.spooler.askStats")}
+                </Button>
+              </>
+            }
+          >
+            {!sp ? (
+              <div className="unread">
+                <span className="muted">{t("node.spooler.enabledHint")}</span>
+              </div>
+            ) : (
+              <>
+                {sp.needsFormat ? (
+                  <p className="inline-warn">
+                    <AlertIcon size={14} />
+                    <span>{t("node.spooler.needsFormat")}</span>
+                  </p>
+                ) : null}
+                <div className="form-grid">
+                  <label className="toggle wide" htmlFor={`spooler-en-${key.slice(0, 8)}`}>
+                    <span className="toggle-text">
+                      <span>
+                        {t("node.spooler.enabled")} <code className="muted small">spooler</code>
+                      </span>
+                      <span className="field-hint">{t("node.spooler.enabledHint")}</span>
+                    </span>
+                    <input
+                      id={`spooler-en-${key.slice(0, 8)}`}
+                      type="checkbox"
+                      checked={sp.enabled}
+                      disabled={!online || spBusy !== null || sp.needsFormat}
+                      onChange={(e) => void runSpooler("toggle", () => setSpoolerEnabled(key, e.target.checked), t("node.spooler.saved"))}
+                    />
+                  </label>
+                  <label className="field" htmlFor={`spooler-mode-${key.slice(0, 8)}`}>
+                    <span className="field-label">
+                      <span>{t("node.spooler.modeLabel")}</span>
+                      <code className="muted small">spooler mode</code>
+                    </span>
+                    <select
+                      id={`spooler-mode-${key.slice(0, 8)}`}
+                      className="input select"
+                      value={sp.mode}
+                      disabled={!online || spBusy !== null}
+                      onChange={(e) => void runSpooler("mode", () => setSpoolerMode(key, e.target.value === "acl" ? "acl" : "public"), t("node.spooler.saved"))}
+                    >
+                      <option value="public">{t("node.spooler.modePublic")}</option>
+                      <option value="acl">{t("node.spooler.modeAcl")}</option>
+                    </select>
+                  </label>
+                  <label className="field" htmlFor={`spooler-ttl-${key.slice(0, 8)}`}>
+                    <span className="field-label">
+                      <span>{t("node.spooler.ttlLabel")}</span>
+                      <code className="muted small">spooler ttl</code>
+                    </span>
+                    <input
+                      id={`spooler-ttl-${key.slice(0, 8)}`}
+                      className="input"
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={spTtl}
+                      disabled={!online || spBusy !== null}
+                      onChange={(e) => setSpTtl(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="row-actions">
+                  {spTtl !== String(sp.ttlH) && Number(spTtl) >= 1 && Number(spTtl) <= 720 ? (
+                    <Button size="sm" variant="primary" busy={spBusy === "ttl"} disabled={!online || spBusy !== null} onClick={() => void runSpooler("ttl", () => setSpoolerTtl(key, Number(spTtl)), t("node.spooler.saved"))}>
+                      {t("common.save")}
+                    </Button>
+                  ) : null}
+                  {sp.needsFormat ? (
+                    <Button size="sm" variant="primary" busy={spBusy === "format"} disabled={!online || spBusy !== null} onClick={() => setAsk("spoolerFormat")}>
+                      {t("node.spooler.formatBtn")}
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="danger" busy={spBusy === "clear"} disabled={!online || spBusy !== null} onClick={() => setAsk("spoolerClear")}>
+                      {t("node.spooler.clearBtn")}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </Section>
+        ) : null}
+
         <Section title={t("node.settings.adminPassword")}>
           <div className="form-grid">
             <label className="field">
@@ -379,6 +504,30 @@ export function Settings({ contact }: { contact: ContactRecord }) {
         onConfirm={async () => {
           setAsk(null);
           await changePassword();
+        }}
+      />
+      <Confirm
+        open={ask === "spoolerFormat"}
+        title={t("node.spooler.formatTitle")}
+        body={<p>{t("node.spooler.formatBody", { name: contact.name })}</p>}
+        confirmLabel={t("node.spooler.formatBtn")}
+        danger
+        onCancel={() => setAsk(null)}
+        onConfirm={async () => {
+          setAsk(null);
+          await runSpooler("format", () => formatSpoolerPartition(key), t("node.spooler.formatted"));
+        }}
+      />
+      <Confirm
+        open={ask === "spoolerClear"}
+        title={t("node.spooler.clearTitle", { name: contact.name })}
+        body={<p>{t("node.spooler.clearBody")}</p>}
+        confirmLabel={t("node.spooler.clearBtn")}
+        danger
+        onCancel={() => setAsk(null)}
+        onConfirm={async () => {
+          setAsk(null);
+          await runSpooler("clear", () => clearSpoolerArchive(key), t("node.spooler.cleared"));
         }}
       />
     </>

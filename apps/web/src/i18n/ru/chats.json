@@ -594,7 +594,59 @@
   "multipart.badgePartial": "{received}/{total} ч.",
   "multipart.detailsComplete": "Собрано из {total} частей",
   "multipart.detailsPartial": "Получено {received} из {total} частей",
-  "multipart.arrivedOrder": "пришла {order}-й"
+  "multipart.arrivedOrder": "пришла {order}-й",
+  "catchup.button": "Архив",
+  "catchup.sheetTitle": "Забрать из архива",
+  "catchup.sheetHint": "Выберите репитер-спулер: компаньон запросит пропущенные личные сообщения и каналы.",
+  "catchup.knownSpoolers": "Репитеры-спулеры",
+  "catchup.otherRepeaters": "Другие репитеры",
+  "catchup.none": "Среди контактов пока нет репитеров.",
+  "catchup.mainBadge": "основной",
+  "catchup.active": "Архив {name}: стр. {page}, +{rx}",
+  "catchup.activeRem": "Архив {name}: стр. {page}, +{rx} (осталось {rem})",
+  "catchup.starting": "Запрос архива у {name}…",
+  "catchup.stop": "Стоп",
+  "catchup.done": {
+    "one": "Загружено {count} сообщение из {name}",
+    "few": "Загружено {count} сообщения из {name}",
+    "many": "Загружено {count} сообщений из {name}",
+    "other": "Загружено {count} сообщения из {name}"
+  },
+  "catchup.doneEmpty": "В архиве {name} новых сообщений нет",
+  "catchup.gap": "часть истории уже перезаписана",
+  "catchup.deferred": {
+    "one": "{count} отложено",
+    "few": "{count} отложено",
+    "many": "{count} отложено",
+    "other": "{count} отложено"
+  },
+  "catchup.retry": "Повторить",
+  "catchup.recovered": {
+    "one": "Восстановлено {count} сообщение",
+    "few": "Восстановлено {count} сообщения",
+    "many": "Восстановлено {count} сообщений",
+    "other": "Восстановлено {count} сообщения"
+  },
+  "catchup.suggest": "Вы были не в сети {span}. Проверить архив на {name}?",
+  "catchup.fetch": "Забрать",
+  "catchup.awayMins": {
+    "one": "{count} мин",
+    "few": "{count} мин",
+    "many": "{count} мин",
+    "other": "{count} мин"
+  },
+  "catchup.awayHours": {
+    "one": "{count} ч",
+    "few": "{count} ч",
+    "many": "{count} ч",
+    "other": "{count} ч"
+  },
+  "catchup.awayDays": {
+    "one": "{count} дн.",
+    "few": "{count} дн.",
+    "many": "{count} дн.",
+    "other": "{count} дн."
+  }
 }
 
 

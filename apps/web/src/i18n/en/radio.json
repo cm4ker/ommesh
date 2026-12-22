@@ -1,5 +1,6 @@
 {
   "titles.companionAlerts": "Companion sound and light",
+  "titles.spooler": "Archive (Spooler)",
   "titles.readings": "Readings",
   "titles.name": "Name",
   "titles.frequency": "Frequency and power",
@@ -827,7 +828,24 @@
   "alerts.statusTemporary": "Applied; persistent storage was not confirmed.",
   "alerts.statusTested": "The radio accepted the preview command.",
   "alerts.statusSilenced": "Only the current signal was silenced.",
-  "alerts.statusError": "Radio rejected or did not confirm the command."
+  "alerts.statusError": "Radio rejected or did not confirm the command.",
+  "search.words.spooler": "archive spooler catchup offline missed messages",
+  "spooler.mainGroup": "Main spooler",
+  "spooler.mainNote": "Used by default from the Archive button and reconnect prompt. Catch-up always starts only when you confirm.",
+  "spooler.mainAuto": "First detected spooler",
+  "spooler.statusGroup": "Catch-up status",
+  "spooler.stateLabel": "Status",
+  "spooler.stateIdle": "Idle",
+  "spooler.stateRunning": "Loading (page {page})",
+  "spooler.received": "Received this session",
+  "spooler.remaining": "Remaining in snapshot",
+  "spooler.cursor": "Cursor (RAM / Flash)",
+  "spooler.deferred": "Deferred (awaiting key)",
+  "spooler.fetchNow": "Fetch missed messages now",
+  "spooler.stopNow": "Stop catch-up",
+  "spooler.retryDeferred": "Retry deferred messages",
+  "spooler.refresh": "Refresh status",
+  "spooler.notSelected": "not selected"
 }
 
 

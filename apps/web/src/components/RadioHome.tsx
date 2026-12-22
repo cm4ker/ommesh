@@ -1,5 +1,5 @@
 import { useRef, useSyncExternalStore } from "react";
-import { hasMcepFeature, McepFeatureId } from "@meshnet/meshcore";
+import { hasMcepFeature, hasSpoolerClientFeature, McepFeatureId } from "@meshnet/meshcore";
 import { useBackupSaved } from "../lib/backup/run.js";
 import { useBatteryType } from "../lib/batteryType.js";
 import { useFollowStatus } from "../lib/followPhone.js";
@@ -33,7 +33,8 @@ import { Group, LinkRow } from "../ui/List.js";
 import { showMenu } from "../ui/Menu.js";
 import { Avatar } from "./Avatar.js";
 import { MovedStrip } from "./BackupPage.js";
-import { AirIcon, AlertIcon, AttachIcon, BellIcon, FileIcon, GaugeIcon, InfoIcon, LinkIcon, LogIcon, PaletteIcon, PersonIcon, PowerIcon, RadioIcon, RefreshIcon, SearchIcon, ShieldIcon, SlidersIcon, TerminalIcon, TextIcon, UsersIcon, WavesIcon } from "./Icons.js";
+import { preferredSpoolerKey, useSpoolerStore } from "../lib/spooler.js";
+import { AirIcon, AlertIcon, AttachIcon, BellIcon, FileIcon, GaugeIcon, InfoIcon, LinkIcon, LogIcon, PaletteIcon, PersonIcon, PowerIcon, RadioIcon, RefreshIcon, SearchIcon, ShieldIcon, SlidersIcon, SpoolerIcon, TerminalIcon, TextIcon, UsersIcon, WavesIcon } from "./Icons.js";
 import { presetName, radioTitle } from "./RadioPages.js";
 import { RadioTag } from "./RadioTag.js";
 import { readingsSummary } from "./Readings.js";
@@ -70,6 +71,9 @@ export function RadioHome({ selected, consoleOpen = false }: { selected: RadioPa
   const low = mv !== null && lowCharge(mv, cell);
   const own = state.telemetry["self"];
   const units = useUnits();
+  const spoolerSnap = useSpoolerStore();
+  const mainSpoolerKey = preferredSpoolerKey(state, spoolerSnap);
+  const mainSpoolerValue = mainSpoolerKey ? (state.contacts[mainSpoolerKey]?.name || state.contacts[mainSpoolerKey]?.prefix) : t("radio.spooler.notSelected");
   const gps = useFollowStatus(self?.key).gps;
   const row = (page: RadioPage, icon: React.ReactNode, value?: string) => (
     <LinkRow key={page} icon={icon} label={radioTitle(page)} value={value} tone={page === "power" ? "danger" : undefined} selected={selected === page} onClick={() => openRadioPage(page)} />
@@ -219,6 +223,7 @@ export function RadioHome({ selected, consoleOpen = false }: { selected: RadioPa
           {row("name", <PersonIcon size={17} />, self?.name)}
           {row("frequency", <RadioIcon size={17} />, self ? t("radio.home.presetPower", { preset: presetName(self), tx: self.txPower }) : undefined)}
           {hasMcepFeature(state.mcrs, McepFeatureId.Alerts, 1) ? row("companionAlerts", <BellIcon size={17} />) : null}
+          {hasSpoolerClientFeature(state.mcrs) ? row("spooler", <SpoolerIcon size={17} />, mainSpoolerValue) : null}
           {row("readings", <GaugeIcon size={17} />, [mv === null ? null : cell === "none" ? battery(mv) : `${batteryPercent(mv, cell)}%`, own ? readingsSummary(own.readings, units) : null].filter(Boolean).join(" · ") || undefined)}
           {row("contacts", <UsersIcon size={17} />, contactsValue)}
           {row("privacy", <ShieldIcon size={17} />, self ? (placeOpen(self, gps) ? t("radio.privacy.placeShown") : t("radio.privacy.placeHidden")) : undefined)}

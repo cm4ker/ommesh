@@ -57,6 +57,7 @@ import { PinPage } from "./PinPage.js";
 import { useSettingFlash } from "./SettingsFind.js";
 import { WifiPage } from "./WifiPage.js";
 import { CompanionAlertsPage } from "./CompanionAlertsPage.js";
+import { SpoolerRadioPage } from "./SpoolerUi.js";
 import { regionLabel, RegionSheet } from "./RegionSheet.js";
 import { ScreenHead, type Chrome } from "./ScreenHead.js";
 import { UpdateButton } from "./Updates.js";
@@ -107,6 +108,7 @@ export const RADIO_TITLES: Record<RadioPage, Key> = {
   name: "radio.titles.name",
   frequency: "radio.titles.frequency",
   companionAlerts: "radio.titles.companionAlerts",
+  spooler: "radio.titles.spooler",
   readings: "radio.titles.readings",
   privacy: "radio.titles.privacy",
   trusted: "radio.titles.trusted",
@@ -292,6 +294,8 @@ function PageBody({ page }: { page: RadioPage }) {
       return self ? <FrequencyPage self={self} online={online} /> : <Offline />;
     case "companionAlerts":
       return self ? <CompanionAlertsPage online={online} /> : <Offline />;
+    case "spooler":
+      return self ? <SpoolerRadioPage online={online} /> : <Offline />;
     case "readings":
       return self ? <OwnReadings /> : <Offline />;
     case "privacy":

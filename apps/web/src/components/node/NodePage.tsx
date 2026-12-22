@@ -1,7 +1,8 @@
 import { AdvType, isNodeType } from "@meshnet/meshcore";
 import { t, type Key } from "../../i18n/index.js";
 import { openNodePage, type NodePage } from "../../lib/nav.js";
-import { isAdmin, nodeKindName } from "../../lib/nodes.js";
+import { isAdmin } from "../../lib/nodes.js";
+import { isNodeSpooler, nodeRoleLabel, useSpoolerStore } from "../../lib/spooler.js";
 import { useSession } from "../../lib/session.js";
 import { Avatar } from "../Avatar.js";
 import { LockIcon } from "../Icons.js";
@@ -32,6 +33,7 @@ const ADMIN_ONLY = new Set<NodePage>(["settings", "access", "console"]);
  */
 export function NodePageView({ contactKey, page, chrome, tabs }: { contactKey: string; page: NodePage; chrome: Chrome; tabs: boolean }) {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const contact = state.contacts[contactKey];
   // A person's radio has a console of its own, with nothing to sign in to (MeshCore 1.18).
   if (contact?.type === AdvType.Chat && page === "console") {
@@ -64,11 +66,12 @@ export function NodePageView({ contactKey, page, chrome, tabs }: { contactKey: s
   else if (page === "push") body = <PushPage contact={contact} />;
   else body = <Console contact={contact} />;
 
-  const kind = nodeKindName(contact.type);
+  const kind = nodeRoleLabel(state, contact, spoolerSnap);
+  const spooler = isNodeSpooler(state, contact.key, spoolerSnap);
   return (
     <div className="screen node">
       <ScreenHead chrome={chrome} actions={<QueuePill nodeKey={contact.key} />}>
-        <Avatar name={name} type={contact.type} size={28} />
+        <Avatar name={name} type={contact.type} size={28} spooler={spooler} />
         <span className="screen-name-stack">
           <span className="screen-name">{tabs ? name : t(LABELS[page])}</span>
           <span className="muted small">

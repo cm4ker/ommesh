@@ -65,8 +65,10 @@ import {
   TxQueueState,
   McrsCap,
   McrsSub,
+  parseCatchupStatus,
   parseCliAlertStatus,
   readMcrsInfo,
+  type CatchupStatus,
   type CompanionAlertStatus,
   type McrsInfo,
   type PeerDataFrame,
@@ -6365,6 +6367,41 @@ export class MeshSession {
   async stopCompanionAlerts(): Promise<void> {
     const client = this.need();
     await this.quietCli(client, "alert stop");
+  }
+
+  /** Starts an MCSP v2.1 catch-up session on the connected companion against a repeater-spooler. */
+  async startCatchup(peerKeyOrPrefix?: string): Promise<string> {
+    const client = this.need();
+    const arg = peerKeyOrPrefix?.trim();
+    const cmd = arg ? `catchup ${arg.slice(0, 64)}` : "catchup";
+    const reply = await this.quietCli(client, cmd);
+    if (reply === null) throw new Error("This radio does not support offline catch-up.");
+    if (isCliError(reply)) throw new NodeCommandError(reply);
+    return reply;
+  }
+
+  /** Stops the currently running MCSP catch-up session on the connected companion. */
+  async stopCatchup(): Promise<void> {
+    const client = this.need();
+    await this.quietCli(client, "catchup stop");
+  }
+
+  /** Retries deferred catch-up messages on the connected companion and returns how many recovered. */
+  async retryCatchupDeferred(): Promise<number> {
+    const client = this.need();
+    const reply = await this.quietCli(client, "catchup retry");
+    if (reply === null) throw new Error("This radio does not support offline catch-up.");
+    if (isCliError(reply)) throw new NodeCommandError(reply);
+    const m = /recovered=(\d+)/.exec(reply);
+    return m ? Number(m[1]) : 0;
+  }
+
+  /** Reads live MCSP catch-up status (`act`, `pg`, `rx`, `rem`, `gap`, `def`) from the companion. */
+  async getCatchupStatus(): Promise<CatchupStatus | null> {
+    const client = this.need();
+    const reply = await this.quietCli(client, "catchup status");
+    if (reply === null) return null;
+    return parseCatchupStatus(reply);
   }
 
   /** Reports focused private chat pubkey (or null) over BLE MCEP `0x70 0x07` to mute active-chat beeps. */

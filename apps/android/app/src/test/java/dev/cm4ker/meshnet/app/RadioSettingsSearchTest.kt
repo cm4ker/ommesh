@@ -41,6 +41,7 @@ class RadioSettingsSearchTest {
         firmware = 14,
         hasWifi = true,
         hasAlerts = true,
+        hasSpooler = true,
         hasGps = true,
         hasConsole = true,
         trustUsed = true,
@@ -76,8 +77,9 @@ class RadioSettingsSearchTest {
 
     @Test
     fun settingsSubPageCoversWebPagesAndNativeCompanionAlerts() {
-        assertEquals(37, SettingsSubPage.entries.count { it != SettingsSubPage.COMPANION_ALERTS })
+        assertEquals(38, SettingsSubPage.entries.count { it != SettingsSubPage.COMPANION_ALERTS })
         assertTrue(SettingsSubPage.COMPANION_ALERTS in SettingsSubPage.entries)
+        assertTrue(SettingsSubPage.SPOOLER in SettingsSubPage.entries)
         for (page in SettingsSubPage.entries) {
             assertTrue("titleKey blank for $page", page.titleKey.isNotBlank())
         }
@@ -95,6 +97,7 @@ class RadioSettingsSearchTest {
             firmware = 12,
             hasWifi = false,
             hasAlerts = false,
+            hasSpooler = false,
             hasGps = false,
             hasConsole = false,
             trustUsed = false,
@@ -107,6 +110,7 @@ class RadioSettingsSearchTest {
         assertFalse("power.off requires fw >= 14", "power.off" in restrictedIds)
         assertFalse("wifi requires hasWifi", "wifi" in restrictedIds)
         assertFalse("companionAlerts requires hasAlerts feature", "companionAlerts" in restrictedIds)
+        assertFalse("spooler requires hasSpooler feature", "spooler" in restrictedIds)
         assertFalse("console requires hasConsole", "console" in restrictedIds)
         assertFalse("trusted requires trustUsed", "trusted" in restrictedIds)
         assertFalse("privacy.location requires hasGps", "privacy.location" in restrictedIds)
@@ -119,6 +123,7 @@ class RadioSettingsSearchTest {
         assertTrue("power.off" in fullIds)
         assertTrue("wifi" in fullIds)
         assertTrue("companionAlerts" in fullIds)
+        assertTrue("spooler" in fullIds)
         assertTrue("console" in fullIds)
         assertTrue("trusted" in fullIds)
         assertTrue("connection.share" in fullIds)

@@ -44,7 +44,7 @@ pub fn draw_chats(frame: &mut Frame, area: Rect, app: &AppState) {
     let search_title = if app.chat_search_active {
         " Search chats (Esc) "
     } else {
-        " / Search · n New · p Pin "
+        " / Search · n New · p Pin · g Archive "
     };
     let search = Paragraph::new(app.chat_search.as_str()).block(
         Block::default()
@@ -114,11 +114,59 @@ pub fn draw_chats(frame: &mut Frame, area: Rect, app: &AppState) {
         .highlight_symbol("▸ ");
     frame.render_stateful_widget(sidebar, left_rows[1], &mut list_state);
 
-    // Right pane: messages + live-budget composer
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(5), Constraint::Length(3)])
-        .split(cols[1]);
+    // Right pane: optional 1-line Catch-Up strip + messages + live-budget composer
+    let catchup_banner = app.catchup_status.as_ref().and_then(|st| {
+        if st.active {
+            let peer = app.catchup_peer_name.as_deref().unwrap_or("Spooler");
+            let rem = if st.remaining > 0 {
+                format!(" ({} left)", st.remaining)
+            } else {
+                String::new()
+            };
+            Some((
+                format!(
+                    " ↓ Catch-up {peer}: page {} · +{}{rem}{} · [G] Stop ",
+                    st.page.max(1),
+                    st.rx_items,
+                    if st.gap { " · GAP" } else { "" }
+                ),
+                Color::LightCyan,
+            ))
+        } else if st.deferred > 0 {
+            Some((
+                format!(
+                    " ↓ Archive: {} deferred message(s) awaiting key · [g] Refresh ",
+                    st.deferred
+                ),
+                WARN_COLOR,
+            ))
+        } else {
+            None
+        }
+    });
+
+    let (msg_area, comp_area) = if let Some((banner_text, banner_color)) = catchup_banner {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(3)])
+            .split(cols[1]);
+        let strip = Paragraph::new(Line::from(Span::styled(
+            banner_text,
+            Style::default()
+                .fg(Color::Black)
+                .bg(banner_color)
+                .add_modifier(Modifier::BOLD),
+        )));
+        frame.render_widget(strip, right[0]);
+        (right[1], right[2])
+    } else {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(5), Constraint::Length(3)])
+            .split(cols[1]);
+        (right[0], right[1])
+    };
+    let right = [msg_area, comp_area];
 
     let (title, lines) = if let Some(sel) = app.selected_conversation() {
         let msgs = app
@@ -320,9 +368,13 @@ pub fn draw_mesh(frame: &mut Frame, area: Rect, app: &AppState) {
         String::new()
     };
 
+    let role_lbl = if app.mesh_spoolers_only {
+        "Spoolers"
+    } else {
+        node_filter_label(app.mesh_query.filter)
+    };
     let filter_bar_title = format!(
-        " [/] Search  [F] Role: {}  [S] Sort: {}  [H] Silent: {silent_lbl}{mem_lbl}{hidden_lbl} ",
-        node_filter_label(app.mesh_query.filter),
+        " [/] Search  [F] Role: {role_lbl}  [S] Sort: {}  [H] Silent: {silent_lbl}{mem_lbl}{hidden_lbl} ",
         node_sort_label(app.mesh_query.sort),
     );
     let search_border = if app.mesh_search_active { ACCENT } else { MUTED };
@@ -348,14 +400,23 @@ pub fn draw_mesh(frame: &mut Frame, area: Rect, app: &AppState) {
         .contacts
         .iter()
         .map(|c| {
-            let kind = contact_kind_label(c.kind);
+            let is_spooler = app.is_node_spooler(&c.public_key);
+            let kind = if is_spooler {
+                "repeater↓"
+            } else {
+                contact_kind_label(c.kind)
+            };
             let hops = format_hops(c.out_path_len);
-            let kind_color = match kind {
-                "repeater" => WARN_COLOR,
-                "chat" => ACCENT,
-                "room" => Color::Magenta,
-                "sensor" => OK_COLOR,
-                _ => Color::Gray,
+            let kind_color = if is_spooler {
+                Color::LightCyan
+            } else {
+                match kind {
+                    "repeater" => WARN_COLOR,
+                    "chat" => ACCENT,
+                    "room" => Color::Magenta,
+                    "sensor" => OK_COLOR,
+                    _ => Color::Gray,
+                }
             };
             let fav = if AppState::is_contact_favourite(c) {
                 "★"
@@ -477,8 +538,19 @@ fn build_mesh_detail_lines(app: &AppState) -> Vec<Line<'static>> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("  [{}]", contact_kind_label(c.kind)),
-                Style::default().fg(ACCENT),
+                format!(
+                    "  [{}]",
+                    if app.is_node_spooler(&c.public_key) {
+                        "repeater↓"
+                    } else {
+                        contact_kind_label(c.kind)
+                    }
+                ),
+                Style::default().fg(if app.is_node_spooler(&c.public_key) {
+                    Color::LightCyan
+                } else {
+                    ACCENT
+                }),
             ),
         ]),
         Line::from(vec![
@@ -809,6 +881,77 @@ fn build_mesh_detail_lines(app: &AppState) -> Vec<Line<'static>> {
                     Style::default().fg(MUTED),
                 )));
             }
+        }
+
+        MeshSubView::Archive => {
+            let is_spooler = app.is_node_spooler(&c.public_key);
+            l.push(Line::from(Span::styled(
+                "Offline Message Archive (MCSP v2.1 Spooler):",
+                Style::default()
+                    .fg(Color::LightCyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            if let Some(st) = app.spooler_stats.get(&c.public_key) {
+                if st.needs_format {
+                    l.push(Line::from(Span::styled(
+                        "  ⚠ Partition needs format (`spooler format` required)",
+                        Style::default().fg(WARN_COLOR).add_modifier(Modifier::BOLD),
+                    )));
+                }
+                l.push(Line::from(format!(
+                    "  State:    {} ({})  ·  Epoch: {}",
+                    if st.enabled { "ENABLED" } else { "OFF" },
+                    st.mode,
+                    st.epoch
+                )));
+                l.push(Line::from(format!(
+                    "  Stored:   {} total (DM {} · GRP {})  ·  Served: {}",
+                    st.dm + st.grp,
+                    st.dm,
+                    st.grp,
+                    st.served
+                )));
+                l.push(Line::from(format!(
+                    "  Storage:  {}% full  ·  TTL: {}h  ·  TimeSync: {}",
+                    st.fill_pct,
+                    st.ttl_h,
+                    if st.timesync { "ok" } else { "unsynced" }
+                )));
+            } else if is_spooler {
+                l.push(Line::from(Span::styled(
+                    "  Spooler capability advertised (MCEP 0x18). Press `U` to fetch stats.",
+                    Style::default().fg(OK_COLOR),
+                )));
+            } else {
+                l.push(Line::from(Span::styled(
+                    "  No Spooler stats cached. Press `o` (MCEP) or `U` (`spooler stats`).",
+                    Style::default().fg(MUTED),
+                )));
+            }
+
+            if let Some(acl) = app.spooler_acl.get(&c.public_key) {
+                l.push(Line::raw(""));
+                l.push(Line::from(Span::styled(
+                    format!("Read-only Spooler ACL ({}):", acl.len()),
+                    Style::default().fg(WARN_COLOR).add_modifier(Modifier::BOLD),
+                )));
+                if acl.is_empty() {
+                    l.push(Line::from(Span::styled("  (empty)", Style::default().fg(MUTED))));
+                } else {
+                    for pfx in acl.iter().take(12) {
+                        let who = app
+                            .contact_name_by_key(pfx)
+                            .map(|n| format!("{n} ({pfx})"))
+                            .unwrap_or_else(|| pfx.clone());
+                        l.push(Line::from(format!("  {who}")));
+                    }
+                }
+            }
+            l.push(Line::raw(""));
+            l.push(Line::from(Span::styled(
+                "Keys: [U] Refresh stats & ACL  ·  [G] Start companion catch-up from this node",
+                Style::default().fg(MUTED),
+            )));
         }
     }
 

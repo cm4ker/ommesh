@@ -422,6 +422,38 @@ pub fn read_mcrs_info(data: &[u8]) -> Result<JsValue, JsError> {
     }
 }
 
+#[wasm_bindgen(js_name = parseSpoolerStats)]
+pub fn parse_spooler_stats(raw: &str) -> Result<JsValue, JsError> {
+    match mcrs::parse_spooler_stats(raw) {
+        Some(stats) => to_js(&stats),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = parseSpoolerState)]
+pub fn parse_spooler_state(raw: &str) -> Result<JsValue, JsError> {
+    match mcrs::parse_spooler_state(raw) {
+        Some(state) => to_js(&state),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = parseSpoolerAcl)]
+pub fn parse_spooler_acl(raw: &str) -> Result<JsValue, JsError> {
+    match mcrs::parse_spooler_acl(raw) {
+        Some(list) => to_js(&list),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = parseCatchupStatus)]
+pub fn parse_catchup_status(raw: &str) -> Result<JsValue, JsError> {
+    match mcrs::parse_catchup_status(raw) {
+        Some(st) => to_js(&st),
+        None => Ok(JsValue::NULL),
+    }
+}
+
 #[wasm_bindgen(js_name = encodeSendPeerDataBody)]
 pub fn encode_send_peer_data_body(
     recipient_prefix: &[u8],

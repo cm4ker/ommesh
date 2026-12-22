@@ -2341,6 +2341,32 @@ fn handle_chats_key(app: &mut AppState, key: KeyEvent, rt: &RuntimeHandle) {
                 "Flood mode OFF (use learned route)"
             });
         }
+        KeyCode::Char('g') => {
+            if app.catchup_status.as_ref().is_some_and(|s| s.active) {
+                rt.send(RuntimeCmd::RunOwnCli {
+                    command: "catchup status".into(),
+                });
+                app.set_toast("Refreshing catch-up status...");
+            } else {
+                rt.send(RuntimeCmd::RunOwnCli {
+                    command: "catchup".into(),
+                });
+                rt.send(RuntimeCmd::RunOwnCli {
+                    command: "catchup status".into(),
+                });
+                app.catchup_peer_name = Some("Spooler".into());
+                app.set_toast("Requested offline archive catch-up...");
+            }
+        }
+        KeyCode::Char('G') => {
+            rt.send(RuntimeCmd::RunOwnCli {
+                command: "catchup stop".into(),
+            });
+            rt.send(RuntimeCmd::RunOwnCli {
+                command: "catchup status".into(),
+            });
+            app.set_toast("Stopped companion catch-up");
+        }
         _ => {}
     }
 }
@@ -2414,11 +2440,22 @@ fn handle_mesh_key(app: &mut AppState, key: KeyEvent, rt: &RuntimeHandle) {
             app.mesh_detail_scroll = app.mesh_detail_scroll.saturating_add(6);
         }
         KeyCode::Char('F') => {
-            app.mesh_query.filter = next_node_filter(app.mesh_query.filter);
+            if app.mesh_spoolers_only {
+                app.mesh_spoolers_only = false;
+                app.mesh_query.filter = next_node_filter(meshcore_domain::node_order::NodeFilter::Repeaters);
+            } else if app.mesh_query.filter == meshcore_domain::node_order::NodeFilter::Repeaters {
+                app.mesh_spoolers_only = true;
+            } else {
+                app.mesh_query.filter = next_node_filter(app.mesh_query.filter);
+            }
             app.mesh_selected = 0;
             app.set_toast(format!(
                 "Mesh filter: {}",
-                node_filter_label(app.mesh_query.filter)
+                if app.mesh_spoolers_only {
+                    "Spoolers"
+                } else {
+                    node_filter_label(app.mesh_query.filter)
+                }
             ));
         }
         KeyCode::Char('S') => {
@@ -2645,6 +2682,32 @@ fn handle_mesh_key(app: &mut AppState, key: KeyEvent, rt: &RuntimeHandle) {
                     key_hex: node.public_key,
                     uri,
                 };
+            }
+        }
+        KeyCode::Char('G') => {
+            if let Some(node) = app.selected_node() {
+                let pfx = &node.public_key[..node.public_key.len().min(12)];
+                rt.send(RuntimeCmd::RunOwnCli {
+                    command: format!("catchup {pfx}"),
+                });
+                rt.send(RuntimeCmd::RunOwnCli {
+                    command: "catchup status".into(),
+                });
+                app.catchup_peer_name = Some(node.name.clone());
+                app.set_toast(format!("Started catch-up from {}...", node.name));
+            }
+        }
+        KeyCode::Char('U') => {
+            if let Some(node) = app.selected_node() {
+                rt.send(RuntimeCmd::SendCli {
+                    key_hex: node.public_key.clone(),
+                    command: "spooler stats".into(),
+                });
+                rt.send(RuntimeCmd::SendCli {
+                    key_hex: node.public_key,
+                    command: "spooler acl list".into(),
+                });
+                app.set_toast(format!("Requested Spooler stats & ACL from {}", node.name));
             }
         }
         KeyCode::Char('K') => {

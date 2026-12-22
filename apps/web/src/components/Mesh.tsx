@@ -28,6 +28,7 @@ import { useSurveys, type SurveysState } from "../lib/survey.js";
 import { toneFor, type Survey } from "../lib/surveyData.js";
 import { focusOnMap, openProfile, takeListLowered, useNav } from "../lib/nav.js";
 import { heardAt as heard, kindLabel } from "../lib/nodes.js";
+import { isNodeSpooler, nodeRoleLabel, useSpoolerStore, type SpoolerStoreState } from "../lib/spooler.js";
 import { DEFAULT_NODE_ORDER, NODE_ORDERS, nodeComparator, orderInForce, pinnedFirst, placed, setNodeOrder, useNodeOrder } from "../lib/nodeOrder.js";
 import { endNodePick, extendNodePick, nodePick, pickedShown, startNodePick, toggleAllNodes, toggleNodePick, useNodePick } from "../lib/nodePick.js";
 import { usePress, type MenuAt } from "../lib/press.js";
@@ -57,7 +58,7 @@ import { ToolPanel } from "./tools/ToolPanel.js";
 // MapLibre and its styles load with the map, not with the app.
 const MapView = lazy(() => import("./MapView.js"));
 
-type Kind = "all" | "favourites" | "yours" | "people" | "repeaters" | "rooms" | "sensors";
+type Kind = "all" | "favourites" | "yours" | "people" | "repeaters" | "spoolers" | "rooms" | "sensors";
 
 // The first three say whose nodes, the rest what kind of node: the filter lays them out in those two rows.
 const KINDS: { id: Kind; label: Key; whose?: true }[] = [
@@ -66,6 +67,7 @@ const KINDS: { id: Kind; label: Key; whose?: true }[] = [
   { id: "yours", label: "mesh.filter.yours", whose: true },
   { id: "people", label: "mesh.filter.people" },
   { id: "repeaters", label: "mesh.filter.repeaters" },
+  { id: "spoolers", label: "mesh.filter.spoolers" },
   { id: "rooms", label: "mesh.filter.rooms" },
   { id: "sensors", label: "mesh.filter.sensors" },
 ];
@@ -121,7 +123,7 @@ function silentHidden(state: SessionState, saved: readonly string[], c: ContactR
 }
 
 /** What the list and the map show: the kind, the search, and no node silent for `hiding` days unless searched for by name. */
-function matcher(state: SessionState, saved: readonly string[], kind: Kind, query: string, hiding: SilentDays, now = Date.now()): (c: ContactRecord) => boolean {
+function matcher(state: SessionState, saved: readonly string[], kind: Kind, query: string, hiding: SilentDays, now = Date.now(), spoolerSnap?: SpoolerStoreState): (c: ContactRecord) => boolean {
   const q = query.trim().toLowerCase();
   return (c) => {
     if (q && !(c.name || c.prefix).toLowerCase().includes(q) && !c.key.startsWith(q)) return false;
@@ -135,6 +137,8 @@ function matcher(state: SessionState, saved: readonly string[], kind: Kind, quer
         return c.type === AdvType.Chat;
       case "repeaters":
         return c.type === AdvType.Repeater;
+      case "spoolers":
+        return isNodeSpooler(state, c.key, spoolerSnap);
       case "rooms":
         return c.type === AdvType.Room;
       case "sensors":
@@ -321,19 +325,21 @@ function MeshSearch() {
  */
 function MeshCount() {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const saved = useSavedPasswords();
   const { kind, query } = useFilter();
   const hiding = useHiding();
   const all = Object.values(state.contacts);
   if (all.length === 0) return null;
   const narrowed = kind !== "all" || !!query.trim();
-  const shown = narrowed || hiding !== null ? all.filter(matcher(state, saved, kind, query, hiding)).length : all.length;
+  const shown = narrowed || hiding !== null ? all.filter(matcher(state, saved, kind, query, hiding, Date.now(), spoolerSnap)).length : all.length;
   if (!narrowed && shown === all.length) return <span className="search-note">{t("mesh.list.count", { count: all.length })}</span>;
   return <span className="search-note cut">{t("mesh.list.shown", { shown, count: all.length })}</span>;
 }
 
 function MeshListBody({ selected, onOpen, hideSearch = false, only }: { selected: string | null; onOpen: (key: string) => void; hideSearch?: boolean | undefined; only?: string[] | undefined }) {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const saved = useSavedPasswords();
   const { kind, query, silentShown } = useFilter();
   const { order, pinned } = useNodeOrder();
@@ -341,9 +347,9 @@ function MeshListBody({ selected, onOpen, hideSearch = false, only }: { selected
   const cells = useBatteryTypes();
   const all = Object.values(state.contacts);
   const now = Date.now();
-  const rows = all.filter(only ? (c) => only.includes(c.key) : matcher(state, saved, kind, query, silentShown ? null : days, now)).sort(nodeComparator(order, state.self));
+  const rows = all.filter(only ? (c) => only.includes(c.key) : matcher(state, saved, kind, query, silentShown ? null : days, now, spoolerSnap)).sort(nodeComparator(order, state.self));
   // How many of the kind shown are hidden for their silence, or would be: a search shows them all.
-  const ofKind = matcher(state, saved, kind, "", null, now);
+  const ofKind = matcher(state, saved, kind, "", null, now, spoolerSnap);
   const silent = only || query.trim() ? 0 : all.filter((c) => silentHidden(state, saved, c, days, now) && ofKind(c)).length;
   const list = pinnedFirst(rows, pinned);
   // Rows are memoised, so they get a stable tap and hold and the minute their "5 min" is counted from.
@@ -402,6 +408,8 @@ function MeshListBody({ selected, onOpen, hideSearch = false, only }: { selected
                   picking={picking}
                   picked={picking && picked.has(c.key)}
                   yours={isYours(state, saved, c)}
+                  spooler={isNodeSpooler(state, c.key, spoolerSnap)}
+                  roleLabel={nodeRoleLabel(state, c, spoolerSnap)}
                   onTap={tap}
                   onHold={hold}
                   login={state.logins[c.key]}
@@ -480,6 +488,8 @@ interface NodeRowProps {
   picking: boolean;
   picked: boolean;
   yours: boolean;
+  spooler: boolean;
+  roleLabel: string;
   onTap: (key: string, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void;
   /** A finger held on the row, or a right click: it starts the picking. */
   onHold: (key: string) => void;
@@ -497,13 +507,13 @@ interface NodeRowProps {
  * One node in the list. Memoised: an advert changes one contact, and the other rows,
  * eighty of them in a busy mesh, have nothing new to draw.
  */
-const NodeRow = memo(function NodeRow({ contact: c, selected, picking, picked, yours, onTap, onHold, login, mv, cell, self }: NodeRowProps) {
+const NodeRow = memo(function NodeRow({ contact: c, selected, picking, picked, yours, spooler, roleLabel, onTap, onHold, login, mv, cell, self }: NodeRowProps) {
   const press = usePress(() => onHold(c.key));
   // Most nodes have no route and flood, and many no position: said on every row it says nothing, so the profile says it.
   const route = yours ? null : routeWords(c);
   const bits = yours
-    ? [kindLabel(c.type), login?.ok ? t("mesh.row.signedIn") : t("mesh.row.notSignedIn")]
-    : [kindLabel(c.type), c.unsaved ? t("mesh.row.notOnRadio") : whereFrom(self, c)];
+    ? [roleLabel, login?.ok ? t("mesh.row.signedIn") : t("mesh.row.notSignedIn")]
+    : [roleLabel, c.unsaved ? t("mesh.row.notOnRadio") : whereFrom(self, c)];
   // A node of yours says its charge as its readings do: by its cell, "≈" by Li-ion until one is picked, none without a battery.
   const percent = yours && mv !== null && mv > 0 && cell !== "none" ? batteryPercent(mv, cell) : null;
   const low = mv !== null && lowCharge(mv, cell);
@@ -511,7 +521,7 @@ const NodeRow = memo(function NodeRow({ contact: c, selected, picking, picked, y
     <li>
       <button type="button" className={["row", selected && !picking ? "selected" : "", picked ? "picked" : ""].join(" ")} aria-pressed={picking ? picked : undefined} onClick={(e) => onTap(c.key, e)} {...press}>
         {picking ? <span className="row-ring" aria-hidden="true">{picked ? <CheckIcon size={14} /> : null}</span> : null}
-        <Avatar name={c.name || c.prefix} type={c.type} size={40} />
+        <Avatar name={c.name || c.prefix} type={c.type} size={40} spooler={spooler} />
         <span className="row-main">
           <span className="row-top">
             <span className="row-title">
@@ -546,11 +556,12 @@ const NodeRow = memo(function NodeRow({ contact: c, selected, picking, picked, y
 /** The keys of the nodes the list shows, in its order: by the kind, the search and the order picked. */
 function useShownKeys(): string[] {
   const state = useSession();
+  const spoolerSnap = useSpoolerStore();
   const saved = useSavedPasswords();
   const { kind, query } = useFilter();
   const hiding = useHiding();
   const { order, pinned } = useNodeOrder();
-  const rows = Object.values(state.contacts).filter(matcher(state, saved, kind, query, hiding)).sort(nodeComparator(order, state.self));
+  const rows = Object.values(state.contacts).filter(matcher(state, saved, kind, query, hiding, Date.now(), spoolerSnap)).sort(nodeComparator(order, state.self));
   return pinnedFirst(rows, pinned).map((c) => c.key);
 }
 
@@ -818,9 +829,10 @@ export function MeshMap({ selected, onSelect, onGroup, coverTop, coverBottom, co
   // What a leg tapped carries: the newer of a ping along the route and one with no relays.
   const ping = directPing && directPing.at > (routePing?.at ?? 0) ? directPing : routePing;
   const overlay = useMeshOverlay(selected, state);
+  const spoolerSnap = useSpoolerStore();
   // The map redraws markers when the filter function changes, so it changes only with what it filters by.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const matches = useCallback(matcher(state, saved, kind, query, hiding), [state.logins, state.statusHistory, saved, kind, query, hiding]);
+  const matches = useCallback(matcher(state, saved, kind, query, hiding, Date.now(), spoolerSnap), [state.logins, state.statusHistory, state.nodeMcrs, state.nodeSettings, spoolerSnap.stats, saved, kind, query, hiding]);
   // A repeater's neighbours shown: only it and those it hears, as the filter leaves them, are drawn.
   const linked = tool?.kind === "neighbours" ? [tool.key, ...neighbourRows(state, tool.key, Date.now()).flatMap((n) => (n.contact && passes(n, tool.filter) ? [n.contact.key] : []))].join(",") : null;
   const test = useMemo(() => {

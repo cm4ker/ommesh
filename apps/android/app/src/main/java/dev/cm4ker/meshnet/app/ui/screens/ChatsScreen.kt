@@ -441,7 +441,8 @@ fun ChatsScreen(
     backgroundUnread: Int = 0,
     reconnecting: Boolean = false,
     onRadioTagClick: (() -> Unit)? = null,
-    onRadioTagLongClick: (() -> Unit)? = null
+    onRadioTagLongClick: (() -> Unit)? = null,
+    onRunOwnCli: ((String) -> Unit)? = null
 ) {
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
@@ -457,6 +458,7 @@ fun ChatsScreen(
     var searchLimit by remember { mutableIntStateOf(SEARCH_PAGE_SIZE) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var newChatOpen by remember { mutableStateOf(false) }
+    var catchupSheetOpen by remember { mutableStateOf(false) }
     var twoAppsInfoOpen by remember { mutableStateOf(false) }
     var blankDismissed by remember(snapshot.selfInfo?.publicKey) { mutableStateOf(false) }
     var menuTarget by remember { mutableStateOf<ChatListItem?>(null) }
@@ -649,6 +651,19 @@ fun ChatsScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (snapshot.mcrs?.hasFeature(dev.cm4ker.meshnet.app.model.McepFeatures.SPOOLER_CLIENT, 1) == true && onRunOwnCli != null) {
+                    OmmeshIconButton(
+                        onClick = { catchupSheetOpen = true },
+                        enabled = snapshot.status == SessionStatus.READY
+                    ) {
+                        OmmeshIcon(
+                            OmmeshIcons.Spooler,
+                            tint = c.textMuted,
+                            size = 18.dp,
+                            contentDescription = i18n("chats.catchup.button")
+                        )
+                    }
+                }
                 if (snapshot.selfInfo != null) {
                     OmmeshRadioTag(
                         name = snapshot.selfInfo.name.ifBlank { i18n("connect.rail.theRadio") },
@@ -722,6 +737,18 @@ fun ChatsScreen(
                         onDismissBlankRadio()
                     },
                     closeLabel = i18n("common.close")
+                )
+            }
+            CatchUpStripAndroid(snapshot = snapshot, onRunOwnCli = onRunOwnCli)
+            if (catchupSheetOpen && onRunOwnCli != null) {
+                CatchUpPickerSheet(
+                    snapshot = snapshot,
+                    onDismiss = { catchupSheetOpen = false },
+                    onPick = { rep ->
+                        onRunOwnCli("catchup ${rep.publicKey.take(12)}")
+                        onRunOwnCli("catchup status")
+                        toastMsg = OmmeshI18n.t("mesh.profile.catchupStarted", "name" to rep.name.ifBlank { rep.publicKey.take(12) }, lang = lang)
+                    }
                 )
             }
 

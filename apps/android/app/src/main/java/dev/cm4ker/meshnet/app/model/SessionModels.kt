@@ -590,6 +590,7 @@ data class NodeMcrsRecord(
     val counter: Long,
     val caps: Long,
     val productVersion: String,
+    val features: List<McepFeature> = emptyList(),
     val atMs: Long
 ) {
     fun toMcrsInfo(): McrsInfo = McrsInfo(
@@ -598,7 +599,8 @@ data class NodeMcrsRecord(
         role = role,
         counter = counter,
         caps = caps,
-        productVersion = productVersion
+        productVersion = productVersion,
+        features = features
     )
 }
 
@@ -669,6 +671,157 @@ object McepFeatures {
     const val ALERT_EXT_LED = 0x14
     const val ALERT_FOCUS = 0x15
     const val ALERT_REMINDER = 0x16
+    const val TX_QUEUE = 0x17
+    const val SPOOLER = 0x18
+    const val SPOOLER_CLIENT = 0x19
+}
+
+@Immutable
+data class SpoolerStatsRecord(
+    val enabled: Boolean,
+    val mode: String,
+    val epoch: Long,
+    val dm: Int,
+    val grp: Int,
+    val served: Long,
+    val ttlH: Int,
+    val fillPct: Int,
+    val needsFormat: Boolean,
+    val timesync: Boolean,
+    val atMs: Long = 0L
+)
+
+@Immutable
+data class CatchupStatusRecord(
+    val active: Boolean,
+    val page: Int,
+    val ram: Long,
+    val flash: Long,
+    val gap: Boolean,
+    val deferred: Int,
+    val rxItems: Int,
+    val remaining: Int,
+    val atMs: Long = 0L
+)
+
+object SpoolerParsers {
+    private fun stripPrompt(raw: String): String {
+        val t = raw.trim()
+        return if (t.startsWith(">")) t.substring(1).trim() else t
+    }
+
+    fun parseStats(raw: String, atMs: Long = 0L): SpoolerStatsRecord? {
+        val body = stripPrompt(raw)
+        var enabled: Boolean? = null
+        var mode = "public"
+        var epoch = 0L
+        var dm = 0
+        var grp = 0
+        var served = 0L
+        var ttlH = 72
+        var fillPct = 0
+        var needsFormat = false
+        var timesync = false
+        for (tok in body.split(Regex("\\s+"))) {
+            val idx = tok.indexOf('=')
+            if (idx <= 0) continue
+            val k = tok.substring(0, idx)
+            val v = tok.substring(idx + 1)
+            when (k) {
+                "en" -> enabled = v == "1" || v.equals("true", ignoreCase = true)
+                "mode" -> mode = if (v.equals("acl", ignoreCase = true)) "acl" else "public"
+                "ep" -> epoch = v.toLongOrNull() ?: return null
+                "dm" -> dm = v.toIntOrNull() ?: return null
+                "grp" -> grp = v.toIntOrNull() ?: return null
+                "srv" -> served = v.toLongOrNull() ?: return null
+                "ttl" -> ttlH = v.toIntOrNull() ?: ttlH
+                "fill" -> fillPct = (v.toIntOrNull() ?: 0).coerceIn(0, 100)
+                "nf" -> needsFormat = v == "1" || v.equals("true", ignoreCase = true)
+                "ts" -> timesync = v == "1" || v.equals("true", ignoreCase = true)
+            }
+        }
+        val en = enabled ?: return null
+        return SpoolerStatsRecord(en, mode, epoch, dm, grp, served, ttlH, fillPct, needsFormat, timesync, atMs)
+    }
+
+    fun parseAcl(raw: String): List<String>? {
+        val parts = stripPrompt(raw).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.isEmpty() || !parts[0].startsWith("acl=")) return null
+        parts[0].substring(4).toIntOrNull() ?: return null
+        return parts.drop(1).map { it.lowercase(java.util.Locale.ROOT) }.filter { it.length >= 12 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
+    }
+
+    fun parseCatchupStatus(raw: String, atMs: Long = 0L): CatchupStatusRecord? {
+        val body = stripPrompt(raw)
+        var active: Boolean? = null
+        var page = 0
+        var ram = 0L
+        var flash = 0L
+        var gap = false
+        var deferred = 0
+        var rxItems = 0
+        var remaining = 0
+        for (tok in body.split(Regex("\\s+"))) {
+            val idx = tok.indexOf('=')
+            if (idx <= 0) continue
+            val k = tok.substring(0, idx)
+            val v = tok.substring(idx + 1)
+            when (k) {
+                "act" -> active = v == "1" || v.equals("true", ignoreCase = true)
+                "pg" -> page = v.toIntOrNull() ?: 0
+                "ram" -> ram = v.toLongOrNull() ?: 0L
+                "fl" -> flash = v.toLongOrNull() ?: 0L
+                "gap" -> gap = v != "0" && !v.equals("false", ignoreCase = true)
+                "def" -> deferred = v.toIntOrNull() ?: 0
+                "rx" -> rxItems = v.toIntOrNull() ?: 0
+                "rem" -> remaining = v.toIntOrNull() ?: 0
+            }
+        }
+        val act = active ?: return null
+        return CatchupStatusRecord(act, page, ram, flash, gap, deferred, rxItems, remaining, atMs)
+    }
+
+    fun latestSpoolerStats(snapshot: SessionSnapshot?, keyLower: String): SpoolerStatsRecord? {
+        val entries = snapshot?.consoles?.get(keyLower) ?: return null
+        for (i in entries.lastIndex downTo 0) {
+            val e = entries[i]
+            val reply = e.reply ?: continue
+            if (e.command.trim() == "spooler stats") {
+                parseStats(reply, e.atMs)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun latestCatchupStatus(snapshot: SessionSnapshot?): CatchupStatusRecord? {
+        val selfKey = snapshot?.selfInfo?.publicKey?.lowercase(java.util.Locale.ROOT) ?: return null
+        val entries = snapshot.consoles[selfKey] ?: return null
+        for (i in entries.lastIndex downTo 0) {
+            val e = entries[i]
+            val reply = e.reply ?: continue
+            if (e.command.trim() == "catchup status") {
+                parseCatchupStatus(reply, e.atMs)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun isNodeSpooler(snapshot: SessionSnapshot?, contact: ContactRecord): Boolean {
+        if (contact.type != 2 || snapshot == null) return false
+        val k = contact.publicKey.lowercase(java.util.Locale.ROOT)
+        if (snapshot.nodeMcrs[k]?.toMcrsInfo()?.hasFeature(McepFeatures.SPOOLER, 1) == true) return true
+        val st = latestSpoolerStats(snapshot, k)
+        if (st != null && (st.enabled || st.needsFormat)) return true
+        val raw = snapshot.nodeSettings[k]?.get("spooler")?.value?.trim()?.lowercase(java.util.Locale.ROOT)
+        return raw != null && (raw == "on" || raw.startsWith("on ") || raw.contains("needs_format"))
+    }
+
+    fun isSpoolerOnly(snapshot: SessionSnapshot?, contact: ContactRecord): Boolean {
+        if (!isNodeSpooler(snapshot, contact)) return false
+        val k = contact.publicKey.lowercase(java.util.Locale.ROOT)
+        val rep = snapshot?.nodeSettings?.get(k)?.get("repeat")?.value?.trim()?.lowercase(java.util.Locale.ROOT)
+        return rep == "off" || rep == "0"
+    }
 }
 
 @Immutable
@@ -1609,6 +1762,13 @@ data class SessionSnapshot(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val o = mapObj.optJSONObject(k) ?: continue
+                    val featList = mutableListOf<McepFeature>()
+                    o.optJSONArray("features")?.let { fa ->
+                        for (fi in 0 until fa.length()) {
+                            val fo = fa.optJSONObject(fi) ?: continue
+                            featList.add(McepFeature(id = fo.optInt("id", 0), version = fo.optInt("version", 0)))
+                        }
+                    }
                     nodeMcrs[k.lowercase()] = NodeMcrsRecord(
                         version = o.optInt("version", 0),
                         board = o.optInt("board", 0),
@@ -1616,6 +1776,7 @@ data class SessionSnapshot(
                         counter = o.optLong("counter", 0L),
                         caps = o.optLong("caps", 0L),
                         productVersion = o.optString("productVersion"),
+                        features = featList,
                         atMs = o.optLong("atMs", 0L)
                     )
                 }

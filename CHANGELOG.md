@@ -4,8 +4,21 @@
 
 ## Unreleased
 
+## 0.14.1 — 2026-12-22
+
+### Mesh and Spooler (MCSP v2.1)
+- Added unified **Repeater · Spooler** offline message archive and catch-up support across Web, Desktop, iOS, Native Android, and CLI/TUI for `ommesh-fw` radios advertising MCEP v4 capabilities (`0x18` Spooler / `0x19` Spooler client):
+  - Repeaters with Spooler enabled keep their Repeater role (`AdvType = 2`) with a bottom-right accent `↓` badge on avatars and map diamonds, a **Spoolers** filter chip in Mesh, and a **Repeater · Spooler** (or **Spooler** when forwarding is off) subtitle.
+  - Added an **Archive** catch-up action in the Chats header, a manual **Catch-up strip** suggestion after being disconnected for 15+ minutes, a **Pull** button and **Message archive** telemetry card in Repeater profiles alongside **Neighbours**, **Message archive** settings under Radio settings, Spooler configuration (`spooler on/off`, mode, TTL, `format`, `clear`) in Repeater Settings, read-only Spooler ACL visibility in Access, and Demo Mode simulation.
+
+### CLI & TUI
+- Added the standalone `ommesh` CLI and interactive 7-tab TUI (`crates/meshcore-cli`) over USB serial, BLE, TCP, and demo transport, with desktop-parity commands (`ommesh catchup`, `ommesh spooler`, chats, mesh, radio, backup, tidy, RF tools) and live TUI tabs (`Chats`, `Mesh` with `Archive` subview & `Spoolers` filter, `Radio`, `Apps`, `Console`, `Logs`, `Tools`, and `Ctrl+K` palette).
+
 ### Android
 - Fixed occasional UI freezes when sending messages, using local Bluetooth radio sharing, or navigating back on Android (#232): Bluetooth relay storage, Direct Share updates, background draft/preview saves, and map routing queries now stay off the UI thread, plain chats skip unnecessary multi-part reassembly work, and failed reconnect attempts are logged separately from dropped active links.
+
+### Fixes
+- Fixed `MeshSession::send_cli` to send `TXT_TYPE_CLI_COMMAND` (`3`) for remote companion CLI commands so MeshCore 1.18+ and `ommesh-fw` companions process them properly.
 
 ## 0.14.0 — 2026-12-22
 

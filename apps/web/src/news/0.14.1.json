@@ -1,0 +1,39 @@
+{
+  "version": "0.14.1",
+  "date": "2026-12-22",
+  "items": [
+    {
+      "kind": "new",
+      "show": "mesh",
+      "en": {
+        "title": "Offline message catch-up with Repeater · Spooler",
+        "text": "Repeaters with ommesh-fw Spooler show a download badge, archive telemetry, and a Spoolers filter. Pull missed messages from Chats or a repeater's profile after being offline."
+      },
+      "ru": {
+        "title": "Архив сообщений и добор со «Спулера»",
+        "text": "Репитеры с ommesh-fw Spooler получили метку архива, фильтр «Спулеры» и карточку «Архив сообщений». Забирайте пропущенные сообщения из шапки Чатов или профиля репитера."
+      }
+    },
+    {
+      "kind": "new",
+      "en": {
+        "title": "Standalone ommesh CLI and 7-tab TUI",
+        "text": "Operate MeshCore radios over USB, Bluetooth, or Wi-Fi from a terminal with full CLI commands and an interactive 7-tab TUI, including spooler archive and catch-up controls."
+      },
+      "ru": {
+        "title": "Консольная утилита ommesh CLI и 7-вкладочный TUI",
+        "text": "Управляйте радио MeshCore по USB, Bluetooth и Wi-Fi прямо из терминала с полным набором CLI-команд и интерактивным 7-вкладочным TUI, включая добор и настройки спулера."
+      }
+    },
+    {
+      "kind": "fix",
+      "en": "Eliminated occasional Android freezes during messaging, BLE relay, and back navigation (#232).",
+      "ru": "Устранены подтормаживания Android при отправке, Bluetooth-релее и кнопке «Назад» (#232)."
+    },
+    {
+      "kind": "fix",
+      "en": "Fixed remote CLI commands sent to MeshCore 1.18+ and ommesh-fw companions.",
+      "ru": "Исправлена отправка удалённых CLI-команд на компаньоны MeshCore 1.18+ и ommesh-fw."
+    }
+  ]
+}

@@ -2,19 +2,20 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
-## Unreleased
+## 0.14.0 — 2026-12-22
+
+### Android
+- **Native Android app:** Ommesh on Android is now a fully native Kotlin + Jetpack Compose app backed directly by the shared Rust session core and SQLite, replacing the Capacitor WebView shell — faster startup, smooth 120 FPS chat scrolling, emoji picker, and map panning, reliable background Bluetooth/Wi-Fi relay, automatic one-shot import of your existing chat history, contacts, drafts, and settings on upgrade from Google Play, and a new Mesh Hop first-launch animation.
+- On Android 7 and phones without a separate notification settings page, the notification settings button now opens the app details page.
 
 ### Mini-apps (MCRS v2)
 - Added a dedicated **Apps** section (fourth top-level tab, alongside Chats, Mesh, and Settings) with a catalog/store and sandboxed mini-apps running in isolated iframes (`sandbox="allow-scripts"`, `MessageChannel` RPC via `@ommesh/miniapp-sdk`, strict CSP, and automatic theme/font-scale syncing).
-- Added `meshcore-rs` **MCRS v2** reliable ACKed binary P2P datagram transport (`SUB_SEND_PEER_DATA`, `SUB_SYNC_PEER_DATA`, `PUSH_CODE_MCRS`, `cap::PEER_DATA`) across `@meshnet/meshcore`, `meshcore-core` phone relay/background watcher, and Android (`Apps` notification channel), with a safe `peerData` queue, airtime guard, turnaround pacing, flood cooldown, and separate per-app notification preferences under Settings › Notifications.
+- Added `ommesh-fw` **MCRS v2** reliable ACKed binary P2P datagram transport (`SUB_SEND_PEER_DATA`, `SUB_SYNC_PEER_DATA`, `PUSH_CODE_MCRS`, `cap::PEER_DATA`) across `@meshnet/meshcore`, `meshcore-core` phone relay/background watcher, and Android (`Apps` notification channel), with a safe `peerData` queue, airtime guard, turnaround pacing, flood cooldown, and separate per-app notification preferences under Settings › Notifications.
 - On Android, mini-app messages and delivery updates now wait for the background handler to start and keep their original radio when you reconnect.
 - Added the built-in **Chess** (`ommesh.chess`, `appId = 0x0100`) P2P LoRa mini-app with compact binary moves, ACKed delivery, two-way chunked sync recovery (`OP_SYNC_REQ` / `OP_SYNC_MOVES`), in-game LoRa chat (`OP_CHAT`), and interactive Demo Mode support, plus a local **LoRa Calculator** utility.
 - Added two new built-in P2P LoRa games — **Checkers** (`ommesh.checkers`, `appId = 0x0101`, Russian draughts 8×8 with mandatory captures, flying kings, 1 AES block per move, and in-game chat) and **Battleship** (`ommesh.battleship`, `appId = 0x0102`, 10×10 naval battle with automatic background hit/miss replies, sunk-ship halos, SHA-256 commit-reveal fair play, side-by-side desktop boards, and touch aiming on phones) — both with live Demo Mode bots.
 - Connected the Mini-App Store to the hosted `ommesh-miniapps` catalog (`catalog.json` on GitHub Pages) with offline fallback, SHA-256 package integrity verification, one-tap install of newly published mini-apps, and in-place updates preserving saved games, chats, and peer grants without updating Ommesh itself.
 - Adapted mini-apps for phones and soft keyboards (full-height mobile view, iOS/Android keyboard height & focus bridging, safe-area insets, no iOS input auto-zoom, native bottom-sheet contact picker without unwanted keyboard popup), fixed `<Dialog>` collapsing on iOS under `.keyboard-follows`, removed the `Sandbox` badge from the mini-app header, and added full `@ommesh/miniapp-sdk` documentation and an interactive Methods Portal (`docs/miniapp-sdk-portal.html`).
-
-### Android
-- On Android 7 and phones without a separate notification settings page, the notification settings button now opens the app details page.
 
 ### Chats
 - Incoming split messages (`(1/N)…(N/N)`) are now reassembled into one bubble in the right order across web, desktop, and Android Native (#128): while parts are still arriving, the bubble shows a segmented progress bar and inline placeholders for missing chunks, then collapses into one clean message with per-part routes and SNR in **How it travelled**. Outgoing split messages carry a short invisible group marker so back-to-back interleaved messages from the same sender stay separate while remaining readable on other MeshCore clients.
@@ -34,6 +35,8 @@
 - You can now stay connected to up to four MeshCore radios at once across Android, iOS, desktop, and web (for example, a pocket Bluetooth radio and a home Wi-Fi/TCP node, or two radios on different frequencies) without dropping the current link (#140). Each radio keeps its own storage, navigation stack, and background connection; tapping the radio pill in the header (or holding it for a quick swap, or picking an avatar in the wide-screen rail) switches instantly while showing unread counts from background radios, and incoming notifications label which radio received the message and switch straight to it on tap.
 - In the Android phone shell, the connection notification now waits for the background service and shows the latest link state at startup.
 - On radios that support a radio console (MeshCore 1.18 and SmartUI), a terminal icon now sits in the Settings header beside the search button so Radio console opens in one tap instead of going through Advanced. On a desktop it lights up while the console is open, without selecting Advanced or adding a back button.
+- On `ommesh-fw` companion radios supporting MCEP v4, you can now configure buzzer and LED alerts (with instant-apply settings and offline D320 wiring guides) and public companion offline repeat straight from radio settings.
+- Added LTO 1S battery chemistry for voltage-to-charge estimates (#206) and a toggle for a radio's built-in GPS when supported (#198).
 - In the browser, disconnecting one USB device keeps the other radios in the right place. Select the port again if a saved selection is ambiguous.
 
 ### Mesh and the map
@@ -43,7 +46,7 @@
 - In the console, the value hint (“What to enter: …”) after a typed command now sits inside the input frame instead of floating over the terminal log, so it no longer covers the last line of output, and closes with its cross button or Escape while you finish editing that command. The floating list of matching commands also hides when you tap or scroll the log, or when the field loses focus.
 - A ping beside a node's route now shows the signal in dB, not just a word: a direct or single-hop ping prints both ways right under the answer (`out … · back …`, and tapping it opens Line of sight when both ends sit on the map), while a multi-hop ping shows the weakest leg's SNR on the chip and opens every hop's signal on a tap. Full checks and repeater-to-repeater checks show dB on their quality chip as well.
 - In the console, the command suggestions above the field now float in an elevated, bordered card over the log — the same way the mention list floats over a chat — so they stand clearly apart from the terminal lines above them and no longer squash the log while you type.
-- Ommesh now recognizes radios and remote repeaters/rooms running `meshcore-rs` via the `MCRS` v1 extension protocol (`0x70`): shows the `meshcore-rs` version and build in radio info and node details (with an on-demand query for remote nodes), and unlocks `meshcore-rs` CLI suggestions and command reference filtered by each board's capabilities (`fw.*`, `time.*`, `screen`, `led`, `buzzer`, `rtpath`, `dyncr`, `room`, `sensor scan/add/del`, `mqtt.ommesh`, `log`, etc.) while keeping upstream MeshCore radios untouched.
+- Ommesh now recognizes radios and remote repeaters/rooms running `ommesh-fw` via the `MCRS` v1 extension protocol (`0x70`): shows the `ommesh-fw` version and build in radio info and node details (with an on-demand query for remote nodes), and unlocks `ommesh-fw` CLI suggestions and command reference filtered by each board's capabilities (`fw.*`, `time.*`, `screen`, `led`, `buzzer`, `rtpath`, `dyncr`, `room`, `sensor scan/add/del`, `mqtt.ommesh`, `log`, etc.) while keeping upstream MeshCore radios untouched.
 - In the console, the Up and Down arrow keys now move through the command suggestions above the field instead of clearing what you typed, and Enter or Tab puts the chosen command into the field. Escape clears the choice or hides the suggestions, while Up and Down on an empty field (or with no suggestions up) still step through commands you already sent.
 - A node's Route sheet now includes a **Way back** section with **Renew the way back** (disabled with a sign-in hint until you sign in), so you no longer have to wait for a console command to time out to make a repeater relearn its return path (#190). On a node's readings (Battery & sensors, Statistics, and sensor Readings), the Refresh row now shows a live countdown (or queued state) beside the button while waiting for a reply and the time of the last answer once received, on both web/desktop and Android.
 
@@ -71,6 +74,7 @@
 - When a TCP port explicitly refuses companion mode, the connection screen suggests USB, Bluetooth or a different address and stops retrying.
 - On Android, Bluetooth scanning now finds radios more reliably — including radios paired in Android's Bluetooth settings, already held by the system, or whose name Android has not cached yet. Scanning uses low-latency mode, reads the radio's live name straight from its broadcast so it no longer hides under "Phones sharing a radio", and lets you know if Location is off when a scan comes up empty.
 - On iOS, the relay retries an unsuccessful Bluetooth connection while the radio is still selected. Disconnecting cancels the retry.
+- Fixed direct 2-byte route hashes (#139), reaction preservation across resync (#144), Enter key sending on hardware Bluetooth keyboards on Android (#148), Wi-Fi reboot banner confirmation (#194), and multi-page neighbour replies (#200).
 
 ## 0.13.0 — 2026-11-23
 

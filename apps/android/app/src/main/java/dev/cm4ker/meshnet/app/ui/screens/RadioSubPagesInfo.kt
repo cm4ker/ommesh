@@ -563,14 +563,18 @@ internal fun LogSubPage(
     val recording by (controller?.recordingFrames?.collectAsState() ?: remember { mutableStateOf(false) })
     var frames by remember { mutableStateOf<List<RawProtocolFrame>>(emptyList()) }
 
-    // Poll recorded frames every 1s while recording is active
+    // Poll recorded frames off the main thread every 1s while recording is active (#232).
     LaunchedEffect(recording, controller) {
         if (!recording || controller == null) {
-            frames = controller?.recentFrames().orEmpty()
+            frames = if (controller != null) {
+                withContext(Dispatchers.Default) { controller.recentFrames() }
+            } else {
+                emptyList()
+            }
             return@LaunchedEffect
         }
         while (true) {
-            frames = controller.recentFrames()
+            frames = withContext(Dispatchers.Default) { controller.recentFrames() }
             delay(1_000L)
         }
     }

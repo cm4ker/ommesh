@@ -1,6 +1,7 @@
 package dev.cm4ker.meshnet.app.ui.screens
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -345,6 +346,7 @@ fun NodeProfileScreen(
     }
 
     if (inlineHistoryOpen && snapshot != null) {
+        BackHandler { inlineHistoryOpen = false }
         NodeHistoryScreen(
             contact = contact,
             snapshot = snapshot,
@@ -355,6 +357,7 @@ fun NodeProfileScreen(
     }
 
     if (inlineSensorPushOpen && snapshot != null) {
+        BackHandler { inlineSensorPushOpen = false }
         NodeSensorPushScreen(
             contact = contact,
             snapshot = snapshot,

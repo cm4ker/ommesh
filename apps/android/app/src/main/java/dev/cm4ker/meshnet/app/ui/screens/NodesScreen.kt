@@ -232,9 +232,11 @@ import dev.cm4ker.meshnet.app.ui.theme.OmmeshSharedTokens
 import dev.cm4ker.meshnet.app.ui.theme.ThemeLook
 import dev.cm4ker.meshnet.app.ui.theme.avatarBgColor
 import dev.cm4ker.meshnet.app.ui.theme.avatarFgColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -668,12 +670,12 @@ fun NodesScreen(
 
     val routingState = routingEngine?.state?.collectAsState()?.value
     val activeRoutingTool = routingState?.activeTool
-    val activeOverlay = remember(
+    val nonRoutingOverlay = remember(
         snapshot.contacts,
         snapshot.selfInfo,
         snapshot.nodeNeighbours,
         snapshot.discoveredNodes,
-        routingState,
+        activeRoutingTool,
         activeProfileContact?.publicKey,
         ui.whoHearsOpen,
         activeSurveyTool,
@@ -683,8 +685,7 @@ fun NodesScreen(
         pickedCell
     ) {
         when {
-            activeRoutingTool != null ->
-                routingEngine!!.computeOverlay(activeProfileContact?.publicKey)
+            activeRoutingTool != null -> null
             activeSurveyTool != null && shownSurveyPointIdx != null && displayedSurvey != null ->
                 surveyOverlay(displayedSurvey, shownSurveyPointIdx, snapshot)
             pickedCell != null ->
@@ -693,11 +694,31 @@ fun NodesScreen(
                 hearsOverlay(snapshot)
             activeSurveyTool == null && shownSurveyPointIdx != null && displayedSurvey != null && activeProfileContact == null ->
                 surveyOverlay(displayedSurvey, shownSurveyPointIdx, snapshot)
-            routingEngine != null ->
-                routingEngine.computeOverlay(activeProfileContact?.publicKey)
+            routingEngine != null -> null
             else -> EMPTY_OVERLAY
         }
     }
+    var rustOverlay by remember { mutableStateOf(EMPTY_OVERLAY) }
+    val needsRustOverlay = nonRoutingOverlay == null && routingEngine != null
+    LaunchedEffect(
+        needsRustOverlay,
+        routingEngine,
+        snapshot.contacts,
+        snapshot.selfInfo,
+        snapshot.nodeNeighbours,
+        snapshot.discoveredNodes,
+        routingState,
+        activeProfileContact?.publicKey
+    ) {
+        if (!needsRustOverlay) return@LaunchedEffect
+        val engine = routingEngine ?: return@LaunchedEffect
+        val selectedKey = activeProfileContact?.publicKey
+        // Compute Rust overlay off the main thread so DB flushes on sessionHandler never stall UI (#232).
+        rustOverlay = withContext(Dispatchers.Default) {
+            engine.computeOverlay(selectedKey)
+        }
+    }
+    val activeOverlay = nonRoutingOverlay ?: rustOverlay
 
     val self = snapshot.selfInfo
     val selfHasPos = self != null && hasValidPosition(self.lat, self.lon)
@@ -897,8 +918,12 @@ fun NodesScreen(
 
     fun dismissProfileSheet() {
         scope.launch {
-            profileSheetFracAnim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
-            setActiveProfileKey(null)
+            try {
+                profileSheetFracAnim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+            } finally {
+                // Always clear the active profile even if the close animation is cancelled (#232).
+                setActiveProfileKey(null)
+            }
         }
     }
 
@@ -1685,17 +1710,26 @@ fun NodesScreen(
                                 }
                                 tool is MeshRoutingTool.Neighbours -> {
                                     val nk = node.publicKey.lowercase()
-                                    val isVisibleNeighbour = nk != tool.key && routingEngine?.let { engine ->
-                                        engine.neighbourRows(tool.key, engine.state.value.neighbourSort, snapshot.contacts)
-                                            .any { r ->
-                                                r.contact?.publicKey.equals(nk, ignoreCase = true) &&
-                                                    passesNeighbourFilter(r, tool.filter)
+                                    val engine = routingEngine
+                                    if (nk == tool.key) {
+                                        if (tool.link != null) engine.setNeighbourLink(null)
+                                    } else {
+                                        val contactsNow = snapshot.contacts
+                                        val sortNow = engine.state.value.neighbourSort
+                                        scope.launch {
+                                            val isVisibleNeighbour = withContext(Dispatchers.Default) {
+                                                engine.neighbourRows(tool.key, sortNow, contactsNow)
+                                                    .any { r ->
+                                                        r.contact?.publicKey.equals(nk, ignoreCase = true) &&
+                                                            passesNeighbourFilter(r, tool.filter)
+                                                    }
                                             }
-                                    } == true
-                                    if (isVisibleNeighbour) {
-                                        routingEngine?.setNeighbourLink(nk)
-                                    } else if (tool.link != null) {
-                                        routingEngine?.setNeighbourLink(null)
+                                            if (isVisibleNeighbour) {
+                                                engine.setNeighbourLink(nk)
+                                            } else if (tool.link != null) {
+                                                engine.setNeighbourLink(null)
+                                            }
+                                        }
                                     }
                                 }
                                 else -> {
@@ -2937,32 +2971,38 @@ private fun MeshSheetBody(
                         onFitNeighbours = {
                             val nbTool = routingEngine.state.value.activeTool as? MeshRoutingTool.Neighbours
                             if (nbTool != null && totalHeightPx > 100f) {
-                                val pts = buildList {
-                                    val hub = snapshot.contacts.find { it.publicKey.equals(nbTool.key, ignoreCase = true) }
-                                    if (hub != null && hasValidPosition(hub.lat, hub.lon)) {
-                                        add(LatLon(hub.lat, hub.lon))
+                                val contactsNow = snapshot.contacts
+                                val sortNow = routingEngine.state.value.neighbourSort
+                                scope.launch {
+                                    val rows = withContext(Dispatchers.Default) {
+                                        routingEngine.neighbourRows(nbTool.key, sortNow, contactsNow)
                                     }
-                                    val rows = routingEngine.neighbourRows(nbTool.key, routingEngine.state.value.neighbourSort, snapshot.contacts)
-                                    for (r in rows) {
-                                        val cNb = r.contact
-                                        if (r.placed && cNb != null && passesNeighbourFilter(r, nbTool.filter)) {
-                                            add(LatLon(cNb.lat, cNb.lon))
+                                    val pts = buildList {
+                                        val hub = contactsNow.find { it.publicKey.equals(nbTool.key, ignoreCase = true) }
+                                        if (hub != null && hasValidPosition(hub.lat, hub.lon)) {
+                                            add(LatLon(hub.lat, hub.lon))
+                                        }
+                                        for (r in rows) {
+                                            val cNb = r.contact
+                                            if (r.placed && cNb != null && passesNeighbourFilter(r, nbTool.filter)) {
+                                                add(LatLon(cNb.lat, cNb.lon))
+                                            }
                                         }
                                     }
-                                }
-                                if (pts.isNotEmpty()) {
-                                    camera.fitPoints(
-                                        pts = pts,
-                                        fallbackLat = baseLat,
-                                        fallbackLon = baseLon,
-                                        viewW = totalWidthPx,
-                                        viewH = totalHeightPx,
-                                        density = density.density,
-                                        coverBottomFrac = coverBottomFracProvider(),
-                                        scope = scope,
-                                        padTopPx = mapPadTopPx,
-                                        padRightPx = mapPadRightPx
-                                    )
+                                    if (pts.isNotEmpty()) {
+                                        camera.fitPoints(
+                                            pts = pts,
+                                            fallbackLat = baseLat,
+                                            fallbackLon = baseLon,
+                                            viewW = totalWidthPx,
+                                            viewH = totalHeightPx,
+                                            density = density.density,
+                                            coverBottomFrac = coverBottomFracProvider(),
+                                            scope = scope,
+                                            padTopPx = mapPadTopPx,
+                                            padRightPx = mapPadRightPx
+                                        )
+                                    }
                                 }
                             }
                         },

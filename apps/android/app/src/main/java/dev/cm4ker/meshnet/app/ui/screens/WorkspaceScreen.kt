@@ -70,6 +70,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -332,7 +334,8 @@ fun WorkspaceScreen(
     themeId: String,
     chatBackdropEnabled: Boolean,
     appSettings: AppSettings,
-    logs: List<LogEntry>,
+    logs: List<LogEntry> = emptyList(),
+    logsFlow: StateFlow<List<LogEntry>>? = null,
     pinnedIds: Set<String>,
     mutedIds: Set<String>,
     onTogglePin: (String) -> Unit,
@@ -1174,7 +1177,11 @@ fun WorkspaceScreen(
     }
 
     val renderConversationDetail: @Composable (openConv: String) -> Unit = { openConv ->
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         BackHandler {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
             activeConversation = null
             jumpMessageId = null
             findSender = null
@@ -1517,6 +1524,7 @@ fun WorkspaceScreen(
             chatBackdropEnabled = chatBackdropEnabled,
             appSettings = appSettings,
             logs = logs,
+            logsFlow = logsFlow,
             onSelectTheme = onSelectTheme,
             onToggleChatBackdrop = onToggleChatBackdrop,
             onUpdateSettings = onUpdateSettings,

@@ -1484,6 +1484,7 @@ private fun rememberConversationDerived(
         combined.addAll(fromMessages)
         combined.addAll(fromLegacy)
         combined.removeAll(ui.clearedUnreadReactIds)
+        if (combined.size <= 1) return@remember combined.toList()
         val orderMap = HashMap<String, Int>(messages.size)
         messages.forEachIndexed { idx, m -> orderMap[m.id] = idx }
         combined.sortedBy { orderMap[it] ?: Int.MAX_VALUE }
@@ -2560,7 +2561,10 @@ private fun ConversationTopHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OmmeshIconButton(onClick = callbacks.onBack) {
+                OmmeshIconButton(onClick = {
+                    actions.hideKeyboard()
+                    callbacks.onBack()
+                }) {
                     OmmeshIcon(OmmeshIcons.Back, tint = c.textMuted, size = 20.dp)
                 }
                 Row(

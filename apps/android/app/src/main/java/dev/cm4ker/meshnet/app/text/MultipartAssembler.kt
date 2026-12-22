@@ -15,6 +15,39 @@ import org.json.JSONObject
 object MultipartAssembler {
     const val DEFAULT_TIMEOUT_MS: Long = 45_000L
 
+    /**
+     * Lossless pre-filter matching `crates/meshcore-domain/src/multipart.rs::parse_multipart_part`.
+     *
+     * Every valid multipart chunk is incoming, contains `/` strictly inside its trimmed text, and
+     * carries either a trailing `)` / `]` or a leading `(` / `[` after an optional invisible group
+     * marker and spaces/tabs. Skipping non-candidates avoids serializing the full chat history over
+     * JSON/UniFFI on every message update.
+     */
+    internal fun isMultipartCandidate(m: MessageRecord): Boolean {
+        if (m.direction != MessageDirection.IN) return false
+        val text = m.text
+        var end = text.length
+        while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
+        if (end == 0) return false
+
+        val last = text[end - 1]
+        var hasTagBoundary = last == ')' || last == ']'
+        if (!hasTagBoundary) {
+            var start = 0
+            val first = text[0]
+            if (first == '\u2060' || first == '\u2062' || first == '\u2063' || first == '\u2064') {
+                start = 1
+            }
+            while (start < end && (text[start] == ' ' || text[start] == '\t')) start++
+            if (start < end) {
+                val lead = text[start]
+                hasTagBoundary = lead == '(' || lead == '['
+            }
+        }
+        if (!hasTagBoundary) return false
+        return text.indexOf('/') in 1 until (end - 1)
+    }
+
     fun foldMessages(
         messages: List<MessageRecord>,
         nowMs: Long,
@@ -30,11 +63,29 @@ object MultipartAssembler {
             )
         }
 
-        val arr = JSONArray()
+        // Only incoming messages that can parse as a multipart part affect Rust's assembler;
+        // filtering upfront avoids building and crossing FFI with thousands of plain messages.
+        var candidates: ArrayList<MessageRecord>? = null
         for (m in messages) {
+            if (isMultipartCandidate(m)) {
+                val list = candidates ?: ArrayList<MessageRecord>().also { candidates = it }
+                list.add(m)
+            }
+        }
+        val candidateList = candidates
+            ?: return FoldedMultipart(
+                messages = messages,
+                byAnchor = emptyMap(),
+                anchorOf = emptyMap(),
+                partRecords = emptyMap(),
+                hasAssembling = false
+            )
+
+        val arr = JSONArray()
+        for (m in candidateList) {
             val o = JSONObject()
             o.put("id", m.id)
-            o.put("direction", if (m.direction == MessageDirection.IN) "in" else "out")
+            o.put("direction", "in")
             if (m.senderName != null) o.put("sender", m.senderName) else o.put("sender", JSONObject.NULL)
             o.put("text", m.text)
             o.put("timestampSec", m.timestamp)
@@ -127,8 +178,8 @@ object MultipartAssembler {
             )
         }
 
-        val recordById = HashMap<String, MessageRecord>(messages.size)
-        for (m in messages) recordById[m.id] = m
+        val recordById = HashMap<String, MessageRecord>(candidateList.size)
+        for (m in candidateList) recordById[m.id] = m
 
         val partRecords = HashMap<String, List<MessageRecord>>(byAnchor.size)
         val out = ArrayList<MessageRecord>(messages.size - hidden.size)

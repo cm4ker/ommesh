@@ -97,6 +97,7 @@ import dev.cm4ker.meshnet.app.ui.theme.findOmmeshTheme
 import dev.cm4ker.meshnet.app.ui.theme.localizedName
 import dev.cm4ker.meshnet.app.ui.theme.ommeshClassicSunken
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -184,7 +185,8 @@ fun RadioScreen(
     themeId: String,
     chatBackdropEnabled: Boolean,
     appSettings: AppSettings,
-    logs: List<LogEntry>,
+    logs: List<LogEntry> = emptyList(),
+    logsFlow: StateFlow<List<LogEntry>>? = null,
     onSelectTheme: (String) -> Unit,
     onToggleChatBackdrop: (Boolean) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
@@ -514,15 +516,18 @@ fun RadioScreen(
                                 snapshot = snapshot,
                                 onRefreshOwnReadings = onRefreshOwnReadings
                             )
-                            SettingsSubPage.LOG -> LogSubPage(
-                                snapshot = snapshot,
-                                controller = controller,
-                                transportLabel = transportLabel,
-                                logs = logs,
-                                onClearLogs = onClearLogs,
-                                onOpenReport = { openPage(SettingsSubPage.REPORT) },
-                                onShowToast = { showToast(it) }
-                            )
+                            SettingsSubPage.LOG -> {
+                                val effectiveLogs = logsFlow?.collectAsState()?.value ?: logs
+                                LogSubPage(
+                                    snapshot = snapshot,
+                                    controller = controller,
+                                    transportLabel = transportLabel,
+                                    logs = effectiveLogs,
+                                    onClearLogs = onClearLogs,
+                                    onOpenReport = { openPage(SettingsSubPage.REPORT) },
+                                    onShowToast = { showToast(it) }
+                                )
+                            }
                             SettingsSubPage.POWER -> PowerSubPage(
                                 snapshot = snapshot,
                                 controller = controller,
@@ -543,12 +548,15 @@ fun RadioScreen(
                                 onOpenSubPage = { p -> openPage(p) },
                                 onOpenSection = onOpenSection
                             )
-                            SettingsSubPage.REPORT -> ReportSubPage(
-                                snapshot = snapshot,
-                                transportLabel = transportLabel,
-                                logs = logs,
-                                onShowToast = { showToast(it) }
-                            )
+                            SettingsSubPage.REPORT -> {
+                                val effectiveLogs = logsFlow?.collectAsState()?.value ?: logs
+                                ReportSubPage(
+                                    snapshot = snapshot,
+                                    transportLabel = transportLabel,
+                                    logs = effectiveLogs,
+                                    onShowToast = { showToast(it) }
+                                )
+                            }
                             SettingsSubPage.CONSOLE -> Unit
                         }
                         }
@@ -564,6 +572,7 @@ fun RadioScreen(
                     prefs = prefs,
                     attachSettings = attachSettings,
                     logsCount = logs.size,
+                    logsFlow = logsFlow,
                     searching = searching,
                     searchQuery = searchQuery,
                     onStartSearch = { searching = true },
@@ -678,6 +687,7 @@ private fun RadioHomeView(
     prefs: OmmeshAppPrefs,
     attachSettings: AttachmentsSettings,
     logsCount: Int,
+    logsFlow: StateFlow<List<LogEntry>>? = null,
     searching: Boolean,
     searchQuery: String,
     onStartSearch: () -> Unit,
@@ -1089,10 +1099,11 @@ private fun RadioHomeView(
                     onClick = { onOpenPage(SettingsSubPage.AIR, null) }
                 )
                 OmmeshRowDivider()
+                val effectiveLogsCount = logsFlow?.collectAsState()?.value?.size ?: logsCount
                 OmmeshLinkRow(
                     icon = OmmeshIcons.Log,
                     label = i18n("radio.titles.log"),
-                    value = i18n("radio.home.events", count = logsCount),
+                    value = i18n("radio.home.events", count = effectiveLogsCount),
                     onClick = { onOpenPage(SettingsSubPage.LOG, null) }
                 )
                 OmmeshRowDivider()

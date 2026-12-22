@@ -175,6 +175,19 @@ object DraftsStore {
         editor.commit()
     }
 
+    /**
+     * Triggers an immediate disk commit on the dedicated drafts flush thread so `onStop()`
+     * never blocks the Android main thread on SharedPreferences fsync (#232).
+     */
+    fun flushAsync() {
+        synchronized(lock) {
+            if (prefsRef == null || dirtyWrites.isEmpty()) return
+            pendingSaveTask?.cancel(false)
+            pendingSaveTask = null
+        }
+        scheduler.execute { flush() }
+    }
+
     private fun ensureInit(context: Context) {
         synchronized(lock) {
             if (prefsRef != null) return

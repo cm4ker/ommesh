@@ -216,4 +216,16 @@ class DraftsStoreTest {
         assertEquals("", DraftsStore.get("r1", "c:bob"))
         assertEquals("Keep", DraftsStore.get("r2", "ch:0"))
     }
+
+    @Test
+    fun flushAsyncPersistsPendingDraftsOnBackgroundThread() {
+        DraftsStore.set("r1", "ch:0", "Async draft")
+        DraftsStore.flushAsync()
+
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (prefs.getString("r1/ch:0", null) != "Async draft" && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+        assertEquals("Async draft", prefs.getString("r1/ch:0", null))
+    }
 }

@@ -2,6 +2,11 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## Unreleased
+
+### Android
+- Fixed occasional UI freezes when sending messages, using local Bluetooth radio sharing, or navigating back on Android (#232): Bluetooth relay storage, Direct Share updates, background draft/preview saves, and map routing queries now stay off the UI thread, plain chats skip unnecessary multi-part reassembly work, and failed reconnect attempts are logged separately from dropped active links.
+
 ## 0.14.0 — 2026-12-22
 
 ### Android

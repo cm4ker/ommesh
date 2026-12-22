@@ -27,10 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +61,7 @@ import dev.cm4ker.meshnet.app.session.RadioSessionManager
 import dev.cm4ker.meshnet.app.session.ReleaseInfo
 import dev.cm4ker.meshnet.app.session.UpdateChecker
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
+import dev.cm4ker.meshnet.app.ui.components.NativeLaunchIntro
 import dev.cm4ker.meshnet.app.ui.screens.AppSettings
 import dev.cm4ker.meshnet.app.ui.screens.ConnectScreen
 import dev.cm4ker.meshnet.app.ui.screens.LastRadioInfo
@@ -80,6 +79,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+private const val PREF_NATIVE_INTRO_SEEN = "native_launch_intro_v1_seen"
 
 private data class ParityRequest(
     val seq: Int,
@@ -313,7 +314,33 @@ class MainActivity : ComponentActivity() {
             var migratingFromCapacitor by remember { mutableStateOf(migrationStart == CapacitorWebViewMigrator.State.AUTOMATIC) }
             var migrationDecision by remember { mutableStateOf(migrationStart == CapacitorWebViewMigrator.State.PAUSED) }
             var migrationRequest by remember { mutableIntStateOf(0) }
+            var introUpgradeMode by remember { mutableStateOf(migrationStart == CapacitorWebViewMigrator.State.AUTOMATIC) }
+            var introSimulatedMigrating by remember { mutableStateOf(false) }
+            var introPlayNonce by remember { mutableIntStateOf(0) }
+            val hasDeepLinkOnLaunch = remember {
+                deepLinkConversation.value != null ||
+                    deepLinkProfile.value != null ||
+                    deepLinkMiniApp.value != null ||
+                    pendingDirectShare.value != null ||
+                    incomingShareText.value != null ||
+                    openRunningSurveyReq.value > 0
+            }
+            var showLaunchIntro by remember {
+                val isParityLaunch = parityRequests.value != null
+                val alreadySeen = prefs.getBoolean(PREF_NATIVE_INTRO_SEEN, false)
+                val shouldShow = migrationStart == CapacitorWebViewMigrator.State.AUTOMATIC ||
+                    (!alreadySeen && !isParityLaunch && !hasDeepLinkOnLaunch &&
+                        migrationStart != CapacitorWebViewMigrator.State.PAUSED)
+                mutableStateOf(shouldShow)
+            }
             var parityRoute by remember { mutableStateOf<ParityRoute?>(null) }
+
+            LaunchedEffect(introPlayNonce, introSimulatedMigrating) {
+                if (introSimulatedMigrating) {
+                    delay(2_200L)
+                    introSimulatedMigrating = false
+                }
+            }
 
             val radioKey = snapshot.selfInfo?.publicKey.orEmpty()
             val lastRadio = remember(
@@ -488,6 +515,14 @@ class MainActivity : ComponentActivity() {
                         AppSettingsStore.setChatBackground(OmmeshAppPrefs.DEFAULT_CHAT_BACKGROUND)
                     }
                     val screen = req.screen
+                    if (screen == "launch_intro" || screen == "launch_intro_migrate") {
+                        introUpgradeMode = screen == "launch_intro_migrate"
+                        introSimulatedMigrating = screen == "launch_intro_migrate"
+                        introPlayNonce += 1
+                        showLaunchIntro = true
+                        consumeParityReq()
+                        return@LaunchedEffect
+                    }
                     if (screen == "connect") {
                         if (handledConnectSeq != req.seq) {
                             handledConnectSeq = req.seq
@@ -618,6 +653,7 @@ class MainActivity : ComponentActivity() {
                             manual = migrationRequest > 0)
                         migratingFromCapacitor = false
                         if (!outcome.succeeded) {
+                            showLaunchIntro = false
                             migrationDecision = true
                             return@LaunchedEffect
                         }
@@ -635,36 +671,40 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (migrationDecision) {
-                    fun decide(retry: Boolean) {
-                        migrationDecision = false
-                        migratingFromCapacitor = retry
-                        migrationRequest++
-                    }
-                    AlertDialog(
-                        onDismissRequest = { decide(false) },
-                        title = { Text(OmmeshI18n.tr("Перенос истории не завершён", "History import is incomplete")) },
-                        text = { Text(OmmeshI18n.tr(
-                            "Старые данные не удалены. Повторить перенос сейчас или открыть приложение без переноса?",
-                            "Your original data has not been removed. Retry the import now or continue without it?"
-                        )) },
-                        confirmButton = { TextButton(onClick = { decide(true) }) {
-                            Text(OmmeshI18n.tr("Повторить", "Retry"))
-                        } },
-                        dismissButton = { TextButton(onClick = { decide(false) }) {
-                            Text(OmmeshI18n.tr("Продолжить", "Continue"))
-                        } }
-                    )
-                } else if (migratingFromCapacitor) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                } else if (addSlot != null) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (migrationDecision) {
+                        fun decide(retry: Boolean) {
+                            migrationDecision = false
+                            migratingFromCapacitor = retry
+                            if (retry) {
+                                introUpgradeMode = true
+                                introPlayNonce += 1
+                                showLaunchIntro = true
+                            }
+                            migrationRequest++
+                        }
+                        AlertDialog(
+                            onDismissRequest = { decide(false) },
+                            title = { Text(OmmeshI18n.tr("Перенос истории не завершён", "History import is incomplete")) },
+                            text = { Text(OmmeshI18n.tr(
+                                "Старые данные не удалены. Повторить перенос сейчас или открыть приложение без переноса?",
+                                "Your original data has not been removed. Retry the import now or continue without it?"
+                            )) },
+                            confirmButton = { TextButton(onClick = { decide(true) }) {
+                                Text(OmmeshI18n.tr("Повторить", "Retry"))
+                            } },
+                            dismissButton = { TextButton(onClick = { decide(false) }) {
+                                Text(OmmeshI18n.tr("Продолжить", "Continue"))
+                            } }
+                        )
+                    } else if (migratingFromCapacitor) {
+                        // Hold the workspace off-screen while migration writes SQLite/prefs; NativeLaunchIntro covers it.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.bg)
+                        )
+                    } else if (addSlot != null) {
                     val addCtrl = addSlot!!
                     val addSnapshot by addCtrl.snapshot.collectAsState()
                     val addConnecting by addCtrl.connecting.collectAsState()
@@ -960,6 +1000,21 @@ class MainActivity : ComponentActivity() {
                         onDisconnectRadioSlot = { radioManager.disconnectSlot(it) },
                         onStartAddRadio = { radioManager.startAddRadio() }
                     )
+                }
+
+                    if ((showLaunchIntro || migratingFromCapacitor) && !migrationDecision) {
+                        key(introPlayNonce) {
+                            NativeLaunchIntro(
+                                migrating = migratingFromCapacitor || introSimulatedMigrating,
+                                isUpgrade = introUpgradeMode || migratingFromCapacitor,
+                                onFinished = {
+                                    showLaunchIntro = false
+                                    introSimulatedMigrating = false
+                                    prefs.edit().putBoolean(PREF_NATIVE_INTRO_SEEN, true).apply()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,7 +115,7 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
     }
     private val logFile = File(appContext.filesDir, LOG_FILE_NAME)
     private var logFlushRunnable: Runnable? = null
-    private var directShareRunnable: Runnable? = null
+    private var directShareJob: Job? = null
     private var bleScanStopRunnable: Runnable? = null
 
     private val slotsMap = LinkedHashMap<String, OmmeshController>()
@@ -844,10 +845,12 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
     }
 
     override fun onDirectShareDirty() {
-        main.post {
-            directShareRunnable?.let { main.removeCallbacks(it) }
-            val r = Runnable {
-                directShareRunnable = null
+        // Offload shortcut selection, avatar rendering, and ShortcutManager Binder IPC from the
+        // main thread so rapid message sends never hitch the UI (#232).
+        synchronized(lock) {
+            directShareJob?.cancel()
+            directShareJob = scope.launch(Dispatchers.IO) {
+                delay(2_000L)
                 val active = _activeController.value
                 val snap = active.snapshot.value
                 val radioKey = snap.selfInfo?.publicKey
@@ -856,8 +859,6 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
                     DirectShareManager.publishFromSnapshot(appContext, snap, pins)
                 }
             }
-            directShareRunnable = r
-            main.postDelayed(r, 2_000L)
         }
     }
 }

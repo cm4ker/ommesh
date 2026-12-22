@@ -290,7 +290,6 @@ class MainActivity : ComponentActivity() {
             val bleDevices by radioManager.bleDevices.collectAsState()
             val scanning by radioManager.scanning.collectAsState()
             val bleError by radioManager.bleError.collectAsState()
-            val logs by radioManager.logs.collectAsState()
             val parityReq by parityRequests.collectAsState()
 
             LaunchedEffect(multiToast?.seq) {
@@ -847,7 +846,7 @@ class MainActivity : ComponentActivity() {
                         themeId = themeId,
                         chatBackdropEnabled = chatBackdropEnabled,
                         appSettings = appSettings,
-                        logs = logs,
+                        logsFlow = radioManager.logs,
                         pinnedIds = pinnedIds,
                         mutedIds = mutedIds,
                         onTogglePin = { id ->

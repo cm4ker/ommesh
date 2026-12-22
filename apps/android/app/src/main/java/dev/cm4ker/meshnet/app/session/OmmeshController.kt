@@ -354,6 +354,16 @@ class OmmeshController(
         private const val PREF_LAST_PORT = "last_port"
         private const val PREF_LAST_SELF_JSON = "last_self_json"
         private const val PREF_LAST_DEVICE_JSON = "last_device_json"
+
+        /**
+         * Formats the disconnect/failure event written to the diagnostic log. Distinguishes a
+         * genuinely opened link that later dropped from a connect/reconnect attempt that never
+         * established a transport (#232).
+         */
+        internal fun formatDisconnectLogLine(transportConnected: Boolean, reason: String?): String {
+            val prefix = if (transportConnected) "Connection closed" else "Connect failed"
+            return "$prefix${reason?.let { ": $it" } ?: ""}"
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -406,6 +416,7 @@ class OmmeshController(
     private var currentAttemptDropped = false
     // Set only by RESP_SELF_INFO on the current transport (never by a cached profile).
     private var currentLinkPublicKey: String? = null
+    private var currentAttemptTransportConnected = false
     private var currentAttemptReachedReady = false
     private var stayInWorkspaceOnDrop = false
     private var openTimeoutRunnable: Runnable? = null
@@ -1242,8 +1253,8 @@ class OmmeshController(
     /** Called by MainActivity when the app moves to the background. */
     fun onAppBackground() {
         _isAppForeground.value = false
-        DraftsStore.flush()
-        LinkPreviewStore.flushDiskCache()
+        DraftsStore.flushAsync()
+        LinkPreviewStore.flushDiskCacheAsync()
         val logsNow = _logs.value
         sessionHandler.post {
             sessionRef?.let { s ->
@@ -1530,6 +1541,7 @@ class OmmeshController(
         currentMaxTries = maxTries
         currentAttemptDropped = dropped
         currentLinkPublicKey = null
+        currentAttemptTransportConnected = false
         currentAttemptReachedReady = false
 
         teardownForConnectOnWorker()
@@ -1606,8 +1618,8 @@ class OmmeshController(
         next.start(
             onConnected = connected@{
                 if (!isCurrentTransport()) return@connected
-                // Attach the Rust relay mux synchronously on main BEFORE posting session.connect()
-                // so no inbound BLE radio frame can race ahead of core.radioUp().
+                // Claim the relay mux slot and enqueue radioUp() on the dedicated relay worker
+                // BEFORE posting session.connect() so no inbound BLE frame can race ahead.
                 if (useBleMux && target is ConnectTarget.Ble && BleRelayServer.shared.canAttachSlot(slotId)) {
                     muxedBleTransport = next
                     val wantShare = AppSettingsStore.current.shareRadioEnabled &&
@@ -1649,6 +1661,7 @@ class OmmeshController(
                         // the idle "Connect" button or stale error state.
                         _connectStage.value = ConnectStage.HELLO
                     }
+                    currentAttemptTransportConnected = true
                     appendLog("Transport connected: ${next.label}")
                     executeOnWorker(requireSession().connect(System.currentTimeMillis()))
                     suppressSnapshotError = false
@@ -1724,7 +1737,9 @@ class OmmeshController(
         drainScheduled.set(false)
         _transportLabel.value = null
         clearTimersOnWorker()
-        appendLog("Connection closed${reason?.let { ": $it" } ?: ""}")
+        val wasTransportConnected = currentAttemptTransportConnected
+        currentAttemptTransportConnected = false
+        appendLog(formatDisconnectLogLine(wasTransportConnected, reason))
 
         if (connectAttemptSeq.get() != attemptId) {
             return
@@ -1942,6 +1957,7 @@ class OmmeshController(
         cancelRetryOnWorker()
         wantedTarget = null
         stayInWorkspaceOnDrop = false
+        currentAttemptTransportConnected = false
         currentAttemptReachedReady = false
         val current = transport
         transport = null

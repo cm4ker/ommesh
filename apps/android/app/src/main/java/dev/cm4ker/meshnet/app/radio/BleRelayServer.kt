@@ -21,10 +21,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.os.HandlerCompat
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.session.RadioDbStore
 import dev.cm4ker.meshnet.core.Client
@@ -61,7 +63,13 @@ enum class RelayServerState {
  *   work seamlessly in both directions.
  */
 @SuppressLint("MissingPermission")
-class BleRelayServer {
+class BleRelayServer internal constructor(
+    private val relayExecutor: ((delayMs: Long, token: Any?, task: () -> Unit) -> Unit)? = null,
+    private val cancelToken: ((token: Any) -> Unit)? = null,
+    private val isOnRelayThread: (() -> Boolean)? = null
+) {
+    constructor() : this(null, null, null)
+
     private val _state = MutableStateFlow(RelayServerState.OFF)
     val state: StateFlow<RelayServerState> = _state.asStateFlow()
 
@@ -74,14 +82,24 @@ class BleRelayServer {
     private val _ownerRadioName = MutableStateFlow<String?>(null)
     val ownerRadioName: StateFlow<String?> = _ownerRadioName.asStateFlow()
 
+    private val ownerLock = Any()
     @Volatile private var ownerSlot: String? = null
+    private var ownerGen: Long = 0L
+    private var relayEffectGen: Long = 0L
     private var activeDbName: String? = null
 
     fun isOwnedBy(slotId: String): Boolean = ownerSlot == slotId
 
     fun canAttachSlot(slotId: String): Boolean = ownerSlot == null || ownerSlot == slotId
 
-    private val main = Handler(Looper.getMainLooper())
+    // Dedicated worker thread for Rust Radio mux + SQLite WAL fsync + GATT peripheral Binder IPC
+    // so relay inbox writes and advertising never stall the Android main UI thread (#232).
+    private val relayThread by lazy {
+        HandlerThread("OmmeshBleRelay").apply { start() }
+    }
+    private val relayHandler by lazy {
+        Handler(relayThread.looper)
+    }
     private var appContext: Context? = null
     private var radioAddress: String? = null
     private var verifiedRadioKey: String? = null
@@ -94,12 +112,12 @@ class BleRelayServer {
     private var core: Radio? = null
     private var radioAttached = false
     private var sharingWanted = false
-    private var server: BluetoothGattServer? = null
+    @Volatile private var server: BluetoothGattServer? = null
     private var txChar: BluetoothGattCharacteristic? = null
     private var published = false
     private var advertising = false
 
-    private var computer: BluetoothDevice? = null
+    @Volatile private var computer: BluetoothDevice? = null
     private var computerMtu: Int = 23
     private val backlog = ArrayDeque<ByteArray>()
     private var notifying = false
@@ -113,8 +131,8 @@ class BleRelayServer {
     /**
      * Attaches an active direct BLE radio link to the Rust mux so [Client.PAGE] and (when
      * [share] is enabled) [Client.COMPUTER] share one serialized command queue and per-client
-     * message inboxes. Safe to call on the main thread right inside `BleTransport.onConnected`
-     * so no inbound radio frame can race ahead of `radioUp()`.
+     * message inboxes. Claims the slot synchronously and enqueues `radioUp()` on the dedicated
+     * relay worker before any subsequent `onRadioFrame` or `sendPageFrame` can run.
      */
     fun attachRadio(
         context: Context,
@@ -129,11 +147,23 @@ class BleRelayServer {
     ) {
         val ctx = context.applicationContext
         val normExpectedKey = normalizeRadioKey(expectedRadioKey)
-        runOnMain {
+        val gen = synchronized(ownerLock) {
+            if (ownerSlot != null && ownerSlot != slotId) return
+            ownerSlot = slotId
+            _ownerSlotId.value = slotId
+            if (radioName.isNotBlank()) {
+                _ownerRadioName.value = radioName
+            }
+            ++ownerGen
+        }
+        runOnRelay {
+            if (synchronized(ownerLock) { ownerGen != gen }) return@runOnRelay
             appContext = ctx
             val addressChanged = this.radioAddress != null && !this.radioAddress.equals(radioAddress, ignoreCase = true)
             val keyChanged = normExpectedKey != null && this.verifiedRadioKey != null && normExpectedKey != this.verifiedRadioKey
             if (addressChanged || keyChanged) {
+                relayEffectGen++
+                cancelRelayTimers()
                 unpublish()
                 dropComputerInternal(resumeAdvertising = false)
                 core?.let { r ->
@@ -153,8 +183,6 @@ class BleRelayServer {
             }
             pageReceipts.failAll("Link restarted")
 
-            ownerSlot = slotId
-            _ownerSlotId.value = slotId
             this.radioAddress = radioAddress
             if (normExpectedKey != null) {
                 this.verifiedRadioKey = normExpectedKey
@@ -190,21 +218,30 @@ class BleRelayServer {
      */
     fun confirmRadioKey(radioKey: String, slotId: String = DEFAULT_SLOT_ID) {
         val normKey = normalizeRadioKey(radioKey) ?: return
-        runOnMain {
-            if (ownerSlot != slotId || !radioAttached) return@runOnMain
-            val ctx = appContext ?: return@runOnMain
+        runOnRelay {
+            if (ownerSlot != slotId || !radioAttached) return@runOnRelay
+            val ctx = appContext ?: return@runOnRelay
             bindVerifiedRadioKeyInternal(ctx, normKey)
         }
     }
 
     fun onRadioDownForSlot(slotId: String) {
-        if (ownerSlot != slotId) return
-        onRadioDown()
+        val gen = synchronized(ownerLock) {
+            if (ownerSlot != slotId) return
+            ownerGen
+        }
+        onRadioDownInternal(expectedGen = gen)
     }
 
     fun stopForSlot(slotId: String) {
-        if (ownerSlot != slotId) return
-        stop()
+        val gen = synchronized(ownerLock) {
+            if (ownerSlot != slotId) return
+            ownerSlot = null
+            _ownerSlotId.value = null
+            _ownerRadioName.value = null
+            ++ownerGen
+        }
+        stopInternal(stopGen = gen)
     }
 
     /**
@@ -231,14 +268,14 @@ class BleRelayServer {
                 return false
             }
         }
-        runOnMain {
+        runOnRelay {
             appContext = ctx
             sharingWanted = enabled
             if (!radioAttached) {
                 if (!enabled) {
                     disableSharingInternal()
                 }
-                return@runOnMain
+                return@runOnRelay
             }
             if (enabled) {
                 enableSharingInternal(ctx)
@@ -252,8 +289,8 @@ class BleRelayServer {
     fun updateRadioName(name: String, slotId: String? = null) {
         val clean = name.trim()
         if (clean.isEmpty()) return
-        runOnMain {
-            if (slotId != null && ownerSlot != slotId) return@runOnMain
+        runOnRelay {
+            if (slotId != null && ownerSlot != slotId) return@runOnRelay
             radioName = clean
             _ownerRadioName.value = clean
         }
@@ -265,8 +302,14 @@ class BleRelayServer {
      * cleanly once the radio comes back.
      */
     fun onRadioDown() {
-        runOnMain {
-            if (!radioAttached && core == null) return@runOnMain
+        val gen = synchronized(ownerLock) { ownerGen }
+        onRadioDownInternal(expectedGen = gen)
+    }
+
+    private fun onRadioDownInternal(expectedGen: Long) {
+        runOnRelay {
+            if (synchronized(ownerLock) { ownerGen != expectedGen }) return@runOnRelay
+            if (!radioAttached && core == null) return@runOnRelay
             radioAttached = false
             onSendToRadioCb = null
             onPageFrameCb = null
@@ -281,21 +324,31 @@ class BleRelayServer {
 
     /** Full teardown when the user explicitly disconnects or switches to a non-BLE/phone target. */
     fun stop() {
-        runOnMain {
+        val gen = synchronized(ownerLock) {
+            ownerSlot = null
+            _ownerSlotId.value = null
+            _ownerRadioName.value = null
+            ++ownerGen
+        }
+        stopInternal(stopGen = gen)
+    }
+
+    private fun stopInternal(stopGen: Long) {
+        runOnRelay {
+            relayEffectGen++
+            cancelRelayTimers()
             if (!radioAttached && !sharingWanted && server == null && core == null) {
-                _state.value = RelayServerState.OFF
-                _errorMessage.value = null
-                return@runOnMain
+                if (synchronized(ownerLock) { ownerGen == stopGen }) {
+                    _state.value = RelayServerState.OFF
+                    _errorMessage.value = null
+                }
+                return@runOnRelay
             }
             radioAttached = false
             sharingWanted = false
             radioAddress = null
             verifiedRadioKey = null
-            ownerSlot = null
-            _ownerSlotId.value = null
-            _ownerRadioName.value = null
             activeDbName = null
-            main.removeCallbacksAndMessages(null)
             unregisterAdapterReceiver?.invoke()
             unregisterAdapterReceiver = null
             unpublish()
@@ -311,8 +364,10 @@ class BleRelayServer {
             onSendToRadioCb = null
             onPageFrameCb = null
             onPageWriteDoneCb = null
-            _errorMessage.value = null
-            _state.value = RelayServerState.OFF
+            if (synchronized(ownerLock) { ownerGen == stopGen }) {
+                _errorMessage.value = null
+                _state.value = RelayServerState.OFF
+            }
         }
     }
 
@@ -320,11 +375,11 @@ class BleRelayServer {
     fun onRadioFrame(frame: ByteArray, stillCurrent: () -> Boolean = { true }) {
         if (frame.isEmpty()) return
         val copy = frame.clone()
-        runOnMain {
-            // The BLE callback can post to main immediately before this mux is attached to a
-            // different transport. Recheck its source when the posted frame is delivered.
-            if (!radioAttached || !stillCurrent()) return@runOnMain
-            val r = core ?: return@runOnMain
+        runOnRelay {
+            // The BLE callback can post to the relay worker immediately before this mux is
+            // attached to a different transport. Recheck its source when the frame is delivered.
+            if (!radioAttached || !stillCurrent()) return@runOnRelay
+            val r = core ?: return@runOnRelay
             runEffects(r.fromRadio(copy))
             val selfKey = RadioDbStore.extractSelfInfoPublicKeyHex(copy)?.let(::normalizeRadioKey)
             if (selfKey != null && selfKey != verifiedRadioKey) {
@@ -340,15 +395,15 @@ class BleRelayServer {
      */
     fun sendPageFrame(frame: ByteArray, writeId: Long) {
         if (frame.isEmpty()) {
-            runOnMain { onPageWriteDoneCb?.invoke(writeId, false, "Empty frame") }
+            runOnRelay { onPageWriteDoneCb?.invoke(writeId, false, "Empty frame") }
             return
         }
         val copy = frame.clone()
-        runOnMain {
+        runOnRelay {
             val r = core
             if (!radioAttached || r == null) {
                 onPageWriteDoneCb?.invoke(writeId, false, "Radio relay not attached")
-                return@runOnMain
+                return@runOnRelay
             }
             pageReceipts.register(writeId)
             runEffects(r.fromClient(Client.PAGE, copy, writeId))
@@ -385,12 +440,55 @@ class BleRelayServer {
         _state.value = RelayServerState.OFF
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+    private fun runOnRelay(block: () -> Unit) {
+        val custom = relayExecutor
+        if (custom != null) {
+            if (isOnRelayThread?.invoke() == true) {
+                block()
+            } else {
+                custom(0L, null, block)
+            }
+            return
+        }
+        val looper = relayThread.looper
+        if (Looper.myLooper() == looper) {
             block()
         } else {
-            main.post(block)
+            relayHandler.post(block)
         }
+    }
+
+    private fun postToRelay(block: () -> Unit) {
+        val custom = relayExecutor
+        if (custom != null) {
+            custom(0L, null, block)
+            return
+        }
+        relayHandler.post(block)
+    }
+
+    private fun postDelayedOnRelay(delayMs: Long, token: Any? = null, block: () -> Unit) {
+        val delay = delayMs.coerceAtLeast(0L)
+        val custom = relayExecutor
+        if (custom != null) {
+            custom(delay, token, block)
+            return
+        }
+        val r = Runnable { block() }
+        if (token != null) {
+            HandlerCompat.postDelayed(relayHandler, r, token, delay)
+        } else {
+            relayHandler.postDelayed(r, delay)
+        }
+    }
+
+    private fun cancelRelayTimers() {
+        val custom = cancelToken
+        if (custom != null) {
+            custom(TIMER_TOKEN)
+            return
+        }
+        relayHandler.removeCallbacksAndMessages(TIMER_TOKEN)
     }
 
     private fun bindVerifiedRadioKeyInternal(ctx: Context, normKey: String) {
@@ -406,6 +504,8 @@ class BleRelayServer {
             emptyList()
         }
 
+        relayEffectGen++
+        cancelRelayTimers()
         core?.let { r ->
             runCatching { r.detach(Client.COMPUTER) }
             runCatching { r.detach(Client.PAGE) }
@@ -435,6 +535,8 @@ class BleRelayServer {
     ) {
         val wantedFile = inboxDbFileNameForKey(verifiedKey) ?: MEMORY_DB_NAME
         if (core != null && activeDbName == wantedFile) return
+        relayEffectGen++
+        cancelRelayTimers()
         core?.let { r ->
             runCatching { r.close() }
         }
@@ -460,9 +562,19 @@ class BleRelayServer {
     }
 
     private fun runEffects(effects: List<Effect>) {
+        val expectedGen = relayEffectGen
+        val expectedCore = core
         pageReceipts.dispatch(effects, send = { frame, complete ->
             val send = onSendToRadioCb
-            if (send == null) complete(false, "Radio relay not attached") else send(frame, complete)
+            if (send == null) {
+                complete(false, "Radio relay not attached")
+            } else {
+                // BleTransport invokes write completions on the Android main thread; bounce back
+                // onto the relay worker so pageReceipts remains single-threaded.
+                send(frame) { ok, why ->
+                    runOnRelay { complete(ok, why) }
+                }
+            }
         }) { effect ->
             when (effect) {
                 is Effect.ToRadio, is Effect.Written -> error("write effects already handled")
@@ -474,10 +586,12 @@ class BleRelayServer {
                 }
                 is Effect.Wait -> {
                     val delay = effect.millis.coerceAtLeast(0L)
-                    main.postDelayed({
-                        val r = core ?: return@postDelayed
+                    postDelayedOnRelay(delay, TIMER_TOKEN) {
+                        if (relayEffectGen != expectedGen) return@postDelayedOnRelay
+                        val r = core ?: return@postDelayedOnRelay
+                        if (r !== expectedCore) return@postDelayedOnRelay
                         runEffects(r.timeout(effect.timer, System.currentTimeMillis()))
-                    }, delay)
+                    }
                 }
                 is Effect.Log -> {
                     Log.w(TAG, effect.line)
@@ -625,16 +739,16 @@ class BleRelayServer {
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-            main.post {
-                if (!sharingWanted) return@post
+            postToRelay {
+                if (!sharingWanted) return@postToRelay
                 _errorMessage.value = null
                 _state.value = if (computer != null) RelayServerState.CONNECTED else RelayServerState.WAITING
             }
         }
 
         override fun onStartFailure(errorCode: Int) {
-            main.post {
-                if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) return@post
+            postToRelay {
+                if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) return@postToRelay
                 Log.w(TAG, "BLE relay advertising failed: $errorCode")
                 advertising = false
                 if (sharingWanted) {
@@ -705,11 +819,11 @@ class BleRelayServer {
             notifyTries = 0
         } else if (++notifyTries < MAX_NOTIFY_TRIES) {
             backlog.addFirst(frame)
-            main.postDelayed({ sendNext() }, NOTIFY_RETRY_MS)
+            postDelayedOnRelay(NOTIFY_RETRY_MS, TIMER_TOKEN) { sendNext() }
         } else {
             Log.w(TAG, "dropping frame for computer after $MAX_NOTIFY_TRIES failed notifies")
             notifyTries = 0
-            main.post { sendNext() }
+            postToRelay { sendNext() }
         }
     }
 
@@ -726,13 +840,13 @@ class BleRelayServer {
 
     private val serverCallback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-            main.post {
-                if (!sharingWanted) return@post
+            postToRelay {
+                if (!sharingWanted) return@postToRelay
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     Log.w(TAG, "NUS service add failed: $status")
                     published = false
                     reportError(OmmeshI18n.t("connect.error.noGatt"))
-                    return@post
+                    return@postToRelay
                 }
                 startAdvertising()
             }
@@ -740,7 +854,7 @@ class BleRelayServer {
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             Log.i(TAG, "computer ${device.address} state=$newState status=$status")
-            main.post {
+            postToRelay {
                 if (newState == BluetoothProfile.STATE_DISCONNECTED && device == computer) {
                     dropComputerInternal(resumeAdvertising = true)
                 }
@@ -748,7 +862,7 @@ class BleRelayServer {
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-            main.post {
+            postToRelay {
                 if (device == computer || computer == null) {
                     computerMtu = mtu
                 }
@@ -794,8 +908,8 @@ class BleRelayServer {
                 return
             }
             val subscribed = value != null && value.isNotEmpty() && (value[0].toInt() and 0x01) != 0
-            main.post {
-                if (!sharingWanted) return@post
+            postToRelay {
+                if (!sharingWanted) return@postToRelay
                 if (subscribed) {
                     attachComputer(device)
                 } else if (device == computer) {
@@ -818,11 +932,11 @@ class BleRelayServer {
             }
             if (characteristic.uuid != BleScanner.NUS_RX || value == null) return
             val bytes = value.clone()
-            main.post {
-                if (!sharingWanted) return@post
+            postToRelay {
+                if (!sharingWanted) return@postToRelay
                 // A computer that stayed connected across an app restart writes without re-subscribing.
                 if (computer == null) attachComputer(device)
-                if (device != computer) return@post
+                if (device != computer) return@postToRelay
                 if (preparedWrite) {
                     prepared.write(bytes)
                 } else if (bytes.isNotEmpty()) {
@@ -833,7 +947,7 @@ class BleRelayServer {
 
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
             respond(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-            main.post {
+            postToRelay {
                 val frame = prepared.toByteArray()
                 prepared.reset()
                 if (sharingWanted && execute && frame.isNotEmpty() && device == computer) {
@@ -843,15 +957,15 @@ class BleRelayServer {
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            main.post { sendNext() }
+            postToRelay { sendNext() }
         }
     }
 
     private fun watchAdapter(ctx: Context) {
         unregisterAdapterReceiver?.invoke()
         unregisterAdapterReceiver = BleScanner.registerBluetoothStateReceiver(ctx) { enabled ->
-            main.post {
-                if (!sharingWanted) return@post
+            postToRelay {
+                if (!sharingWanted) return@postToRelay
                 if (!enabled) {
                     advertising = false
                     runCatching { server?.close() }
@@ -877,6 +991,7 @@ class BleRelayServer {
     companion object {
         private const val TAG = "BleRelayServer"
         private const val MEMORY_DB_NAME = ":memory:"
+        private val TIMER_TOKEN = Any()
         const val DEFAULT_SLOT_ID = "default"
         private val HEX_64 = Regex("^[0-9a-f]{64}$")
 

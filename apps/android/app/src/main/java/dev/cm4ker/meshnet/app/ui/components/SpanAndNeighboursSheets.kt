@@ -85,7 +85,9 @@ import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.text.i18n
 import dev.cm4ker.meshnet.app.ui.screens.NodeSignInSheet
 import dev.cm4ker.meshnet.app.ui.theme.LocalOmmeshColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -393,8 +395,11 @@ private fun NeighbourListView(
     val hubName = hub?.name?.ifBlank { tool.key.take(8) } ?: OmmeshI18n.t("tools.nb.theRepeater", lang = lang)
     val rawList = snapshot.nodeNeighbours[tool.key]
     val meta = snapshot.nodeNeighboursMeta[tool.key]
-    val all = remember(rawList, meta, snapshot.contacts, sort, nowMs) {
-        routingEngine.neighbourRows(tool.key, sort, snapshot.contacts, nowMs)
+    var all by remember(tool.key) { mutableStateOf<List<NeighbourRow>>(emptyList()) }
+    LaunchedEffect(routingEngine, tool.key, rawList, meta, snapshot.contacts, sort, nowMs) {
+        all = withContext(Dispatchers.Default) {
+            routingEngine.neighbourRows(tool.key, sort, snapshot.contacts, nowMs)
+        }
     }
     val filter = tool.filter
     val filtering = filter.active
@@ -1084,10 +1089,14 @@ private fun NeighbourLinkCard(
     val nbName = nb.name.ifBlank { linkKey.take(8) }
     val online = snapshot.status == SessionStatus.READY
 
-    val row = remember(snapshot.nodeNeighbours, tool.key, linkKey, nowMs) {
-        routingEngine.neighbourRows(tool.key, NeighbourSort.SIGNAL, snapshot.contacts, nowMs)
-            .find { it.contact?.publicKey.equals(linkKey, ignoreCase = true) }
+    var rowState by remember(tool.key, linkKey) { mutableStateOf<NeighbourRow?>(null) }
+    LaunchedEffect(routingEngine, snapshot.nodeNeighbours, snapshot.contacts, tool.key, linkKey, nowMs) {
+        rowState = withContext(Dispatchers.Default) {
+            routingEngine.neighbourRows(tool.key, NeighbourSort.SIGNAL, snapshot.contacts, nowMs)
+                .find { it.contact?.publicKey.equals(linkKey, ignoreCase = true) }
+        }
     }
+    val row = rowState
     val reverse = remember(snapshot.nodeNeighbours, linkKey, tool.key, nowMs) {
         heardInList(snapshot, linkKey, tool.key, nowMs)
     }

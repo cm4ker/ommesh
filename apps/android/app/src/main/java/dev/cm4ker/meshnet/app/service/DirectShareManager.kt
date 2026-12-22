@@ -149,19 +149,6 @@ object DirectShareManager {
         }
         if (writable.isEmpty()) return emptyList()
 
-        // Latest outgoing message timestamp per conversation
-        val lastSentAt = HashMap<String, Long>()
-        for ((convId, list) in messagesByConv) {
-            if (convId !in writable) continue
-            var best = 0L
-            for (m in list) {
-                if (m.direction != MessageDirection.OUT) continue
-                val at = maxOf(m.receivedAt, m.timestamp * 1000L)
-                if (at > best) best = at
-            }
-            if (best > 0L) lastSentAt[convId] = best
-        }
-
         // Pinned writable targets, newest pin first
         val pinnedPairs = ArrayList<Pair<DirectShareTarget, Long>>()
         for ((id, target) in writable) {
@@ -172,7 +159,23 @@ object DirectShareManager {
         }
         pinnedPairs.sortByDescending { it.second }
         val pinnedTargets = pinnedPairs.map { it.first }
+        if (pinnedTargets.size >= max) {
+            return pinnedTargets.take(max)
+        }
         val pinnedIds = pinnedTargets.map { it.id }.toHashSet()
+
+        // Latest outgoing message timestamp per unpinned writable conversation
+        val lastSentAt = HashMap<String, Long>()
+        for ((convId, list) in messagesByConv) {
+            if (convId !in writable || convId in pinnedIds) continue
+            var best = 0L
+            for (m in list) {
+                if (m.direction != MessageDirection.OUT) continue
+                val at = maxOf(m.receivedAt, m.timestamp * 1000L)
+                if (at > best) best = at
+            }
+            if (best > 0L) lastSentAt[convId] = best
+        }
 
         // Recently written unpinned targets
         val writtenTargets = writable.values

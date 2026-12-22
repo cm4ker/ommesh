@@ -3,7 +3,7 @@ package dev.cm4ker.meshnet.app.radio
 import dev.cm4ker.meshnet.core.Effect
 
 /**
- * Main-thread adapter for the native mux effect contract (mux.rs::pump). A radio
+ * Single-threaded relay-worker adapter for the native mux effect contract (mux.rs::pump). A radio
  * command with a page receipt emits ToRadio, Written(id), Wait in that order.
  * A local inbox/peer operation emits its own Written(id) without that ToRadio.
  * Do not change the cross-platform FFI or treat enqueue as Android GATT completion.

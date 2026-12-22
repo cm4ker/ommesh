@@ -194,6 +194,19 @@ object LinkPreviewStore {
         writeDiskSnapshot(target, snapshot)
     }
 
+    /**
+     * Serializes and persists dirty link previews on `Dispatchers.IO` so `onStop()` never blocks
+     * the Android main thread (#232).
+     */
+    fun flushDiskCacheAsync() {
+        val shouldFlush = synchronized(cacheLock) {
+            val target = diskFile ?: return
+            diskDirty || !target.exists()
+        }
+        if (!shouldFlush) return
+        scope.launch { flushDiskCache() }
+    }
+
     fun extractUrls(text: String, maxCount: Int = 3): List<String> {
         if (!text.contains("http://") && !text.contains("https://")) return emptyList()
         return domainExtractWebLinks(text).take(maxCount)

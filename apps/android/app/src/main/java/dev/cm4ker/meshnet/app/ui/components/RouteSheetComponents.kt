@@ -81,7 +81,9 @@ import dev.cm4ker.meshnet.app.ui.screens.NodeSignInSheet
 import dev.cm4ker.meshnet.app.ui.theme.LocalOmmeshColors
 import dev.cm4ker.meshnet.app.ui.theme.ThemeLook
 import dev.cm4ker.meshnet.app.ui.theme.ommeshClassicRaised
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private enum class PickMode { REPLACE, BEFORE }
 private data class RelayPickTarget(val mode: PickMode, val index: Int)
@@ -984,15 +986,18 @@ private fun RelayPickerSheet(
     var query by remember { mutableStateOf("") }
     val prev = if (pickTarget.index == 0) LinkGraph.SELF else hops.getOrElse(pickTarget.index - 1) { LinkGraph.SELF }
     val prevName = if (prev == LinkGraph.SELF) null else hopName(prev)
-    val choices = remember(snapshot.contacts, snapshot.nodeNeighbours, prev, target.publicKey, hops, query, sizeBytes) {
-        routingEngine.relayChoices(
-            prev = prev,
-            target = target.publicKey,
-            taken = hops,
-            query = query,
-            sizeBytes = sizeBytes,
-            contacts = snapshot.contacts
-        )
+    var choices by remember { mutableStateOf(LinkGraph.RelayChoices(emptyList(), emptyList())) }
+    LaunchedEffect(routingEngine, snapshot.contacts, snapshot.nodeNeighbours, prev, target.publicKey, hops, query, sizeBytes) {
+        choices = withContext(Dispatchers.Default) {
+            routingEngine.relayChoices(
+                prev = prev,
+                target = target.publicKey,
+                taken = hops,
+                query = query,
+                sizeBytes = sizeBytes,
+                contacts = snapshot.contacts
+            )
+        }
     }
     val title = when {
         pickTarget.mode == PickMode.REPLACE -> i18n("tools.route.pick.instead", "name" to hopName(hops.getOrElse(pickTarget.index) { "" }))

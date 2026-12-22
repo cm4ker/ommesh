@@ -498,6 +498,7 @@ internal fun RestoreSubPage(
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val self = snapshot.selfInfo
     val online = snapshot.status == SessionStatus.READY
 
@@ -514,31 +515,47 @@ internal fun RestoreSubPage(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         errorText = null
-        val content = runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        }.getOrNull()
-        if (content.isNullOrBlank()) {
-            errorText = OmmeshI18n.t("radio.backup.notBackup")
-            return@rememberLauncherForActivityResult
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val content = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                if (content.isNullOrBlank()) {
+                    return@withContext Triple<String?, RestorePlanSummary?, String?>(
+                        null, null, OmmeshI18n.t("radio.backup.notBackup")
+                    ) to null
+                }
+                val parsedObj = runCatching { JSONObject(content) }.getOrNull()
+                if (parsedObj == null || parsedObj.optString("format") != "ommesh-backup") {
+                    return@withContext Triple<String?, RestorePlanSummary?, String?>(
+                        null, null, OmmeshI18n.t("radio.backup.notBackup")
+                    ) to null
+                }
+                if (parsedObj.optInt("version", 1) > 1) {
+                    return@withContext Triple<String?, RestorePlanSummary?, String?>(
+                        null, null, OmmeshI18n.t("radio.backup.newer")
+                    ) to null
+                }
+                val computed = controller?.planBackupRestore(content)
+                if (computed == null) {
+                    return@withContext Triple<String?, RestorePlanSummary?, String?>(
+                        null, null, OmmeshI18n.t("radio.backup.notBackup")
+                    ) to null
+                }
+                Triple<String?, RestorePlanSummary?, String?>(content, computed, null) to
+                    parseBackupFileMeta(parsedObj, lang)
+            }
+            val (triple, meta) = loaded
+            val (content, computed, err) = triple
+            if (err != null || content == null || computed == null) {
+                errorText = err ?: OmmeshI18n.t("radio.backup.notBackup")
+                return@launch
+            }
+            pickedJson = content
+            plan = computed
+            fileMeta = meta
+            chosenParts = computed.availableParts.toSet()
         }
-        val parsedObj = runCatching { JSONObject(content) }.getOrNull()
-        if (parsedObj == null || parsedObj.optString("format") != "ommesh-backup") {
-            errorText = OmmeshI18n.t("radio.backup.notBackup")
-            return@rememberLauncherForActivityResult
-        }
-        if (parsedObj.optInt("version", 1) > 1) {
-            errorText = OmmeshI18n.t("radio.backup.newer")
-            return@rememberLauncherForActivityResult
-        }
-        val computed = controller?.planBackupRestore(content)
-        if (computed == null) {
-            errorText = OmmeshI18n.t("radio.backup.notBackup")
-            return@rememberLauncherForActivityResult
-        }
-        pickedJson = content
-        plan = computed
-        fileMeta = parseBackupFileMeta(parsedObj, lang)
-        chosenParts = computed.availableParts.toSet()
     }
 
     if (plan == null) {

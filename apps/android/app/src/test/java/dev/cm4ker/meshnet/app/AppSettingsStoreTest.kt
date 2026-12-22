@@ -383,6 +383,21 @@ class AppSettingsStoreTest {
 
         // Pinned newest first (ch:1 then ch:0), then written newest first (bob then room), max 4; repeater excluded
         assertEquals(listOf("ch:1", "ch:0", "c:bbb2", "c:ccc3"), targets.map { it.id })
+
+        // When pinned chats already fill the cap, unpinned messages do not need to be scanned.
+        val fullPinned = DirectShareManager.selectTargets(
+            channels = listOf(ch0, ch1),
+            contacts = listOf(alice, bob, room),
+            messagesByConv = mapOf("c:aaa1" to listOf(outMsg("c:aaa1", 99_999L))),
+            pins = mapOf(
+                "ch:0" to PinEntry(at = 100L, name = "Public"),
+                "ch:1" to PinEntry(at = 400L, name = "#mesh"),
+                "c:bbb2" to PinEntry(at = 300L),
+                "c:ccc3" to PinEntry(at = 200L)
+            ),
+            max = 4
+        )
+        assertEquals(listOf("ch:1", "c:bbb2", "c:ccc3", "ch:0"), fullPinned.map { it.id })
         assertEquals("hello https://ommesh.ru", DirectShareManager.composeSharedText("Title", "hello", "https://ommesh.ru"))
         assertEquals("https://ommesh.ru", DirectShareManager.composeSharedText("Title", "https://ommesh.ru", "https://ommesh.ru"))
         assertEquals("Only title", DirectShareManager.composeSharedText("Only title", "", null))

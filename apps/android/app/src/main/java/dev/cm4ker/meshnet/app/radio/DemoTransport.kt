@@ -920,7 +920,7 @@ class DemoTransport(
                 val txtType = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: 0
                 val tag = ackCounter++
                 emit(buildSent(flood = false, ackTag = tag, estMs = 1200))
-                if (txtType == 1 && frame.size > 13) {
+                if ((txtType == 1 || txtType == 3) && frame.size > 13) {
                     val prefix = frame.copyOfRange(7, 13)
                     val pHex = prefixHexOf(prefix)
                     val node = findRosterNode(prefix)

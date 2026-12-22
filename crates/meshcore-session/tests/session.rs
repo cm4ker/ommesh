@@ -6313,3 +6313,86 @@ fn tracked_direct_blocks_manual_retry_while_waiting_and_stops_retry_plan_on_expi
     assert_eq!(msg.next_retry_at, None);
     assert_eq!(msg.max_attempts, 1);
 }
+
+#[test]
+fn companion_remote_cli_uses_cli_command_and_handles_refused_command() {
+    let now = 1_730_000_600_000;
+    let mut s = MeshSession::new("Ommesh");
+    complete_handshake(&mut s, now);
+
+    // 1. Companion (ADV_TYPE_CHAT) remote CLI must send TXT_TYPE_CLI_COMMAND (3), not TXT_TYPE_CLI_DATA (1).
+    let peer_key = [0xAAu8; 32];
+    let peer_hex = "aa".repeat(32);
+    let eff = s.send_cli(&peer_hex, "ver", now + 100);
+    let sent_cli = sent_frames(&eff)
+        .into_iter()
+        .find(|(_, b)| b[0] == CMD_SEND_TXT_MSG)
+        .expect("companion CLI frame sent");
+    assert_eq!(
+        sent_cli.1[1], TXT_TYPE_CLI_COMMAND,
+        "companion remote CLI must use TXT_TYPE_CLI_COMMAND (3)"
+    );
+    let raw_cmd = String::from_utf8(sent_cli.1[13..].to_vec()).unwrap();
+    let tag = raw_cmd[..2].to_string();
+    assert_eq!(&raw_cmd[2..], "|ver");
+    ack_writes(&mut s, &eff, now + 100);
+    let mut resp_sent = ByteWriter::new();
+    resp_sent.u8(RESP_SENT).u8(1).u32(0).u32(3540);
+    s.on_frame(&resp_sent.into_bytes(), now + 120);
+
+    // Reply arrives as TXT_TYPE_CLI_DATA (1) with reflected tag and resolves the console entry.
+    let mut reply_frame = ByteWriter::new();
+    reply_frame
+        .u8(RESP_CONTACT_MSG_RECV_V3)
+        .i8(40)
+        .u16(0)
+        .bytes(&peer_key[..6])
+        .u8(0)
+        .u8(TXT_TYPE_CLI_DATA)
+        .u32(1_730_000_602)
+        .string(&format!("{tag}|ommesh-fw D339"));
+    s.on_frame(&reply_frame.into_bytes(), now + 900);
+    let entry = s.meta_snapshot().consoles[&peer_hex].last().unwrap().clone();
+    assert_eq!(entry.status, "done");
+    assert_eq!(entry.reply.as_deref(), Some("ommesh-fw D339"));
+    assert!(s.messages_map().get(&contact_conversation(&peer_hex)).is_none());
+
+    // 2. Repeater remote CLI continues using TXT_TYPE_CLI_DATA (1).
+    let rep_key = [0x44u8; 32];
+    let rep_hex = "44".repeat(32);
+    s.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Rep44", &rep_key, ADV_TYPE_REPEATER),
+        now + 1_000,
+    );
+    let rep_eff = s.send_cli(&rep_hex, "ver", now + 1_100);
+    let rep_cli = sent_frames(&rep_eff)
+        .into_iter()
+        .find(|(_, b)| b[0] == CMD_SEND_TXT_MSG)
+        .expect("repeater CLI frame sent");
+    assert_eq!(
+        rep_cli.1[1], TXT_TYPE_CLI_DATA,
+        "repeater remote CLI must keep using TXT_TYPE_CLI_DATA (1)"
+    );
+
+    // 3. Incoming unauthorized TXT_TYPE_CLI_COMMAND (3) must NOT create a chat message or unread badge.
+    let mut refused_frame = ByteWriter::new();
+    refused_frame
+        .u8(RESP_CONTACT_MSG_RECV_V3)
+        .i8(32)
+        .u16(0)
+        .bytes(&peer_key[..6])
+        .u8(0)
+        .u8(TXT_TYPE_CLI_COMMAND)
+        .u32(1_730_000_605)
+        .string("12|reboot");
+    let refused_eff = s.on_frame(&refused_frame.into_bytes(), now + 2_000);
+    assert!(
+        s.messages_map().get(&contact_conversation(&peer_hex)).is_none(),
+        "refused CLI command must not appear as a plain chat message"
+    );
+    assert_eq!(s.snapshot().unread.get(&contact_conversation(&peer_hex)).copied().unwrap_or(0), 0);
+    assert!(
+        refused_eff.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("not run"))),
+        "refused CLI command should be logged"
+    );
+}

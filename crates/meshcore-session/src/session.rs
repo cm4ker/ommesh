@@ -17,8 +17,8 @@ use meshcore_protocol::{
         CONTACT_FLAG_TELEMETRY_BASE, CONTACT_FLAG_TELEMETRY_ENVIRONMENT,
         CONTACT_FLAG_TELEMETRY_LOCATION, CTL_NODE_DISCOVER_RESP, MAX_FRAME_SIZE,
         OUT_PATH_UNKNOWN, PUB_KEY_PREFIX_SIZE, REACTION_DATA_TYPE, STATS_TYPE_CORE,
-        STATS_TYPE_PACKETS, STATS_TYPE_RADIO, TXT_TYPE_CLI_DATA, TXT_TYPE_PLAIN,
-        TX_QUEUE_RELAY_VERSION,
+        STATS_TYPE_PACKETS, STATS_TYPE_RADIO, TXT_TYPE_CLI_COMMAND, TXT_TYPE_CLI_DATA,
+        TXT_TYPE_PLAIN, TX_QUEUE_RELAY_VERSION,
     },
     commands,
     frames::{
@@ -4267,7 +4267,7 @@ impl MeshSession {
             commands::send_text_message(
                 &key_bytes[..PUB_KEY_PREFIX_SIZE],
                 &wire_cmd,
-                TXT_TYPE_CLI_DATA,
+                TXT_TYPE_CLI_COMMAND,
                 0,
                 timestamp,
             )
@@ -7774,6 +7774,9 @@ impl MeshSession {
                                 let changed = self.ingest_contact_cli_data(sender_prefix, text, timestamp, now_ms, out);
                                 dirty |= changed;
                                 persist |= changed;
+                            } else if txt_type == TXT_TYPE_CLI_COMMAND {
+                                let changed = self.ingest_refused_cli_command(sender_prefix, text, timestamp, now_ms, out);
+                                dirty |= changed;
                             } else {
                                 let mc = self.ingest_contact_message(
                                     sender_prefix,
@@ -8132,6 +8135,10 @@ impl MeshSession {
                                 out.push(SessionEffect::StateChanged);
                             }
                             (changed, changed)
+                        } else if txt_type == TXT_TYPE_CLI_COMMAND {
+                            let changed = self.ingest_refused_cli_command(sender_prefix, text, timestamp, now_ms, out);
+                            self.enqueue_sync_next(now_ms, out);
+                            (changed, false)
                         } else {
                             let meta_changed = self.ingest_contact_message(
                                 sender_prefix,
@@ -9312,6 +9319,8 @@ impl MeshSession {
                         self.note_peer_taken();
                         if txt_type == TXT_TYPE_CLI_DATA {
                             self.ingest_contact_cli_data(sender_prefix, text, timestamp, now_ms, out);
+                        } else if txt_type == TXT_TYPE_CLI_COMMAND {
+                            self.ingest_refused_cli_command(sender_prefix, text, timestamp, now_ms, out);
                         } else {
                             self.ingest_contact_message(
                                 sender_prefix,
@@ -12136,6 +12145,37 @@ impl MeshSession {
                 series.drain(0..drop_n);
             }
         }
+    }
+
+    /// An unauthorized remote CLI command forwarded by the companion radio (`TXT_TYPE_CLI_COMMAND`).
+    /// Never delivered as an unread plain chat message; logged and noted on contact last-heard.
+    fn ingest_refused_cli_command(
+        &mut self,
+        sender_prefix: Vec<u8>,
+        text: String,
+        timestamp: u32,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) -> bool {
+        let prefix = to_hex(&sender_prefix);
+        let contact = self
+            .contacts
+            .values()
+            .find(|c| c.public_key.starts_with(&prefix))
+            .cloned();
+        let (who, heard) = match contact {
+            Some(c) => {
+                let heard_at = (i64::from(timestamp) * 1000).min(now_ms);
+                let h = self.note_heard_from(&c.public_key, heard_at);
+                let label = if c.name.is_empty() { prefix } else { c.name };
+                (label, h)
+            }
+            None => (prefix, false),
+        };
+        out.push(SessionEffect::Log {
+            line: format!("{who} asked this radio to run \"{text}\"; not run"),
+        });
+        heard
     }
 
     /// CLI_DATA is shared by real console replies and direct-chat reactions.

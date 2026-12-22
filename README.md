@@ -32,6 +32,7 @@
 | **macOS 11 and later** | [Disk image](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-macos.dmg) for Apple silicon and Intel Macs. The app offers each new version itself. |
 | **Linux** | AppImage for [x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-x64.AppImage) or [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-arm64.AppImage), or a package for Debian and Ubuntu: [x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-x64.deb) or [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-arm64.deb). The app offers each new version itself. |
 | **Browser** | Open [client.ommesh.ru](https://client.ommesh.ru) in Chrome or Edge, nothing to install; they reach a radio over Bluetooth or USB. The site takes every change as it lands, like the Dev channel. |
+| **CLI & TUI** | Standalone native binary `ommesh` (no browser/WebView2): [Windows x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-windows-x64.zip) / [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-windows-arm64.zip), [macOS universal](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-macos-universal.tar.gz), [Linux x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-linux-x64.tar.gz) / [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-linux-arm64.tar.gz), or `cargo install --path crates/meshcore-cli`. See [CLI & TUI guide](crates/meshcore-cli/README.md). |
 
 Ommesh comes out once a week. The desktop downloads are the newest version, and the app itself offers the next (**Settings → About**, or **App updates** on the connection screen); after an update, **What's new** says what it brought. Testers who want every change as it lands can pick the **Dev** channel in **App updates**. A PC with neither WebView2 nor internet access (Windows 10 LTSC, a fresh image) needs the offline installer from the [latest release page](https://github.com/cm4ker/ommesh/releases/latest); it carries WebView2 and is about 190 MB larger. Windows 11 already has WebView2. Testers can also take the [Dev Android APK](https://github.com/cm4ker/ommesh/releases/download/dev/Ommesh_android.apk); it is signed with a different key, so remove the Google Play version first. See [update channels and signing](docs/desktop-updates.md).
 
@@ -137,6 +138,8 @@ The client runs at **http://localhost:5180**. The protocol package is rebuilt au
 | `pnpm build` | Build the shared protocol package and web client |
 | `pnpm desktop` | Start the Tauri desktop app in development mode |
 | `pnpm desktop:bundle` | Build a desktop installer |
+| `pnpm cli` | Run the native `ommesh` CLI / interactive TUI (`pnpm cli --demo`) |
+| `pnpm cli:build` | Build the release `ommesh` CLI/TUI binary (`crates/target/release/ommesh`) |
 | `pnpm android` | Build and sync the client, then open Android Studio |
 | `pnpm ios` | Build and sync the client, then open Xcode on macOS |
 
@@ -166,6 +169,7 @@ Omit this variable and sync again to bundle the client for use without a develop
 ### Project structure
 
 ```text
+crates/meshcore-*      Shared Rust protocol, domain logic, sans-IO session, core, WASM, transports & CLI/TUI (`ommesh`)
 packages/meshcore      Companion Radio Protocol, framing and sessions; no platform code
 packages/miniapp-sdk   Public SDK, sandbox bridge and .omapp package contract for mini-apps
 apps/web               Shared React + TypeScript client, built with Vite

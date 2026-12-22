@@ -62,11 +62,13 @@ test("the unsigned offline installers with WebView2 inside stay out of the feed"
   const offline = ["x64", "arm64", "x86"].map((arch) => `Ommesh_0.2.0_${arch}-offline-setup.exe`);
   assert.deepEqual(makeManifest({ ...options, files: [...offline, ...files] }), makeManifest(options));
 });
-test("the disk image and the README's fixed-name download copies stay out of the feed", () => {
+test("the disk image, CLI archives and the README's fixed-name download copies stay out of the feed", () => {
   const copies = [
     ...["x64", "arm64", "x86"].map((arch) => `Ommesh-setup-${arch}.exe`),
     "Ommesh_0.2.0_universal.dmg", "Ommesh-macos.dmg",
     ...["x64", "arm64"].flatMap((arch) => [`Ommesh-linux-${arch}.AppImage`, `Ommesh-linux-${arch}.deb`]),
+    "Ommesh-cli-windows-x64.zip", "Ommesh-cli-windows-arm64.zip",
+    "Ommesh-cli-macos-universal.tar.gz", "Ommesh-cli-linux-x64.tar.gz", "Ommesh-cli-linux-arm64.tar.gz",
   ];
   assert.deepEqual(makeManifest({ ...options, files: [...copies, ...files] }), makeManifest(options));
 });

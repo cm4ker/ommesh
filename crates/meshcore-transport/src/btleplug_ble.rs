@@ -88,17 +88,16 @@ pub fn scan_devices(timeout_ms: u64) -> Result<Vec<BleDevice>, String> {
 
     rt.block_on(async move {
         let adapter = default_adapter().await?;
-        adapter
+        if adapter
             .start_scan(ScanFilter {
                 services: vec![SERVICE_UUID],
             })
             .await
-            .or_else(|_| {
-                // Some BlueZ versions reject filtered scans; retry unfiltered.
-                Ok::<(), btleplug::Error>(())
-            })
-            .ok();
-        let _ = adapter.start_scan(ScanFilter::default()).await;
+            .is_err()
+        {
+            // Some BlueZ versions reject filtered scans; fall back to unfiltered.
+            let _ = adapter.start_scan(ScanFilter::default()).await;
+        }
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(500, 30_000));
         let mut found: HashMap<String, BleDevice> = HashMap::new();

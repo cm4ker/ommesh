@@ -32,6 +32,7 @@
 | **macOS 11 и новее** | [Образ диска](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-macos.dmg) для Mac на Apple silicon и Intel. Каждую новую версию приложение предложит само. |
 | **Linux** | AppImage для [x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-x64.AppImage) или [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-arm64.AppImage) либо пакет для Debian и Ubuntu: [x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-x64.deb) или [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-linux-arm64.deb). Каждую новую версию приложение предложит само. |
 | **Браузер** | Откройте [client.ommesh.ru](https://client.ommesh.ru) в Chrome или Edge, ничего не устанавливая; они подключаются к радио по Bluetooth и USB. Сайт получает каждую правку сразу, как канал Dev. |
+| **CLI и TUI** | Автономный нативный бинарник `ommesh` (без браузера и WebView2): [Windows x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-windows-x64.zip) / [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-windows-arm64.zip), [macOS universal](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-macos-universal.tar.gz), [Linux x64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-linux-x64.tar.gz) / [ARM64](https://github.com/cm4ker/ommesh/releases/latest/download/Ommesh-cli-linux-arm64.tar.gz) либо `cargo install --path crates/meshcore-cli`. Подробнее — в [руководстве CLI и TUI](crates/meshcore-cli/README.md). |
 
 Ommesh выходит раз в неделю. Загрузки для компьютера — это свежая версия, и приложение само предлагает следующую (**Настройки → О приложении** или **Обновления приложения** на экране подключения); после обновления **Что нового** расскажет, что она принесла. Тестировщики, которым нужна каждая правка сразу, могут выбрать канал **Dev** в **Обновлениях приложения**. Компьютеру без WebView2 и без интернета (Windows 10 LTSC, чистый образ) нужен офлайн-установщик со [страницы последнего релиза](https://github.com/cm4ker/ommesh/releases/latest): в нём есть WebView2, и он больше примерно на 190 МБ. В Windows 11 WebView2 уже есть. Тестировщики могут поставить и [Dev APK для Android](https://github.com/cm4ker/ommesh/releases/download/dev/Ommesh_android.apk); он подписан другим ключом, поэтому сначала удалите версию из Google Play. Подробнее — в [каналах обновлений и подписи](docs/desktop-updates.md).
 
@@ -137,6 +138,8 @@ pnpm web
 | `pnpm build` | Сборка общего пакета протокола и веб-клиента |
 | `pnpm desktop` | Запуск десктопного приложения Tauri в режиме разработки |
 | `pnpm desktop:bundle` | Сборка установщика для компьютера |
+| `pnpm cli` | Запуск нативного `ommesh` CLI / интерактивного TUI (`pnpm cli --demo`) |
+| `pnpm cli:build` | Релизная сборка бинарника `ommesh` (`crates/target/release/ommesh`) |
 | `pnpm android` | Сборка и синхронизация клиента, открытие Android Studio |
 | `pnpm ios` | Сборка и синхронизация клиента, открытие Xcode на macOS |
 
@@ -166,6 +169,7 @@ Remove-Item Env:CAP_SERVER_URL
 ### Структура проекта
 
 ```text
+crates/meshcore-*      Общий Rust-слой: протокол, доменная логика, sans-IO сессия, ядро, WASM, транспорты и CLI/TUI (`ommesh`)
 packages/meshcore      Companion Radio Protocol, кадры и сессии без платформенного кода
 packages/miniapp-sdk   Публичный SDK, мост песочницы и формат пакетов .omapp для мини-приложений
 apps/web               Общий клиент на React + TypeScript, сборка Vite

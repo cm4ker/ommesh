@@ -140,11 +140,11 @@ export function publish(info, directory, env, run = gh, pause = sleep, bootstrap
   for (const asset of channelRelease?.assets ?? []) {
     // Only rolling download aliases are replaced here; old versioned releases go in pruneDevReleases.
     // Builds from before the rename to Ommesh were named Meshnet.
-    if (/^(?:Ommesh|Meshnet).*\.(?:exe|app\.tar\.gz|AppImage|deb|dmg|apk|zip)(?:\.sig)?$/.test(asset.name) && !currentNames.has(asset.name)) {
+    if (/^(?:Ommesh|Meshnet).*\.(?:exe|tar\.gz|AppImage|deb|dmg|apk|zip)(?:\.sig)?$/.test(asset.name) && !currentNames.has(asset.name)) {
       run("release", "delete-asset", "dev", asset.name, "--repo", repo, "--yes");
     }
   }
-  writeFileSync(notesFile, `Latest development build: [Ommesh ${info.version}](https://github.com/${repo}/releases/tag/${info.tag}).\n\nWindows installers, the macOS disk image, Linux AppImages and .deb packages, Android APK and web bundle are also attached here for manual download. Desktop clients use latest.json below, which points to the immutable versioned release.\n`);
+  writeFileSync(notesFile, `Latest development build: [Ommesh ${info.version}](https://github.com/${repo}/releases/tag/${info.tag}).\n\nWindows installers, the macOS disk image, Linux AppImages and .deb packages, standalone CLI/TUI archives, Android APK and web bundle are also attached here for manual download. Desktop clients use latest.json below, which points to the immutable versioned release.\n`);
   run("release", "edit", "dev", "--repo", repo, "--prerelease", "--latest=false", "--title", `Dev · ${info.version}`, "--notes-file", notesFile);
   // This is the final write, after every platform's package and its signature exist.
   uploadAgain(run, pause, "release", "upload", "dev", "--repo", repo, "--clobber", resolve(directory, "latest.json"));

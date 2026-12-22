@@ -6,6 +6,8 @@ members = [
     "meshcore-session",
     "meshcore-core",
     "meshcore-wasm",
+    "meshcore-transport",
+    "meshcore-cli",
 ]
 
 [profile.release]

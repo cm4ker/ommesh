@@ -1,0 +1,26 @@
+[package]
+name = "meshcore-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform CLI and interactive TUI client for MeshCore LoRa radios (Ommesh)"
+publish = false
+
+[[bin]]
+name = "ommesh"
+path = "src/main.rs"
+
+[dependencies]
+meshcore-domain = { path = "../meshcore-domain" }
+meshcore-protocol = { path = "../meshcore-protocol" }
+meshcore-session = { path = "../meshcore-session" }
+meshcore-transport = { path = "../meshcore-transport" }
+
+chrono = "0.4"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.28"
+dirs = "6"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

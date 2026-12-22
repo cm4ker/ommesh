@@ -24,6 +24,8 @@
     "///": "The shells bundle the built client, so a shell build needs `pnpm build` first. Neither is part of `pnpm -r build`: a workspace-wide build has no reason to want a Rust toolchain, Xcode or the Android SDK.",
     "desktop": "pnpm --filter @meshnet/desktop desktop",
     "desktop:bundle": "pnpm --filter @meshnet/desktop desktop:bundle",
+    "cli": "cargo run --manifest-path crates/Cargo.toml -p meshcore-cli --",
+    "cli:build": "cargo build --manifest-path crates/Cargo.toml -p meshcore-cli --release",
     "mobile:sync": "pnpm --filter @meshnet/mobile sync",
     "android": "pnpm --filter @meshnet/mobile android",
     "android:aab": "pnpm --filter @meshnet/mobile android:aab",

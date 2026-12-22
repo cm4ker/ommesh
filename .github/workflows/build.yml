@@ -55,6 +55,10 @@ jobs:
         run: pnpm run wasm
       - run: pnpm typecheck
       - run: pnpm test
+      - name: System libraries for Rust transports
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libdbus-1-dev libudev-dev pkg-config
       - name: Radio core checks
         run: cargo test --manifest-path crates/Cargo.toml --workspace
       - run: pnpm --filter @meshnet/web build
@@ -364,9 +368,98 @@ jobs:
           path: apps/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
+  cli:
+    name: CLI ${{ matrix.label }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            id: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            vc-arch: amd64
+            os: windows
+          - label: Windows ARM64
+            id: windows-arm64
+            runner: windows-latest
+            target: aarch64-pc-windows-msvc
+            vc-arch: amd64_arm64
+            os: windows
+          - label: macOS universal
+            id: macos-universal
+            runner: macos-latest
+            target: aarch64-apple-darwin,x86_64-apple-darwin
+            os: macos
+          - label: Linux x64
+            id: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os: linux
+          - label: Linux ARM64
+            id: linux-arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            os: linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libdbus-1-dev libudev-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.os == 'windows'
+        with:
+          arch: ${{ matrix.vc-arch }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+          key: cli-${{ matrix.id }}
+      - name: Build and package CLI (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          cargo build --manifest-path crates/Cargo.toml --locked --release -p meshcore-cli --target ${{ matrix.target }}
+          New-Item -ItemType Directory -Force dist-cli | Out-Null
+          Compress-Archive -Path "crates/target/${{ matrix.target }}/release/ommesh.exe" -DestinationPath "dist-cli/Ommesh-cli-${{ matrix.id }}.zip" -Force
+          Get-ChildItem dist-cli
+      - name: Build and package CLI (macOS universal)
+        if: matrix.os == 'macos'
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path crates/Cargo.toml --locked --release -p meshcore-cli --target aarch64-apple-darwin
+          cargo build --manifest-path crates/Cargo.toml --locked --release -p meshcore-cli --target x86_64-apple-darwin
+          mkdir -p dist-cli stage-cli
+          lipo -create \
+            crates/target/aarch64-apple-darwin/release/ommesh \
+            crates/target/x86_64-apple-darwin/release/ommesh \
+            -output stage-cli/ommesh
+          chmod +x stage-cli/ommesh
+          tar -czf dist-cli/Ommesh-cli-${{ matrix.id }}.tar.gz -C stage-cli ommesh
+          ls -lh dist-cli
+      - name: Build and package CLI (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path crates/Cargo.toml --locked --release -p meshcore-cli --target ${{ matrix.target }}
+          mkdir -p dist-cli
+          tar -czf dist-cli/Ommesh-cli-${{ matrix.id }}.tar.gz -C crates/target/${{ matrix.target }}/release ommesh
+          ls -lh dist-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshnet-cli-${{ matrix.id }}
+          path: dist-cli/*
+          if-no-files-found: error
+
   release:
     name: Publish
-    needs: [check, desktop-windows, desktop-macos, desktop-linux, android]
+    needs: [check, desktop-windows, desktop-macos, desktop-linux, android, cli]
     if: needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
@@ -400,6 +493,7 @@ jobs:
           cp artifacts/meshnet-android/app-release.apk out/Ommesh_android.apk
           # Transitional copy under the legacy filename so existing Capacitor Dev installs and old links upgrade seamlessly.
           cp artifacts/meshnet-android/app-release.apk out/Ommesh_android-debug.apk
+          cp artifacts/meshnet-cli-*/* out/
           (cd artifacts/meshnet-web && zip -qr ../../out/Ommesh_web.zip .)
           ls -l out
       - name: Create the complete update feed

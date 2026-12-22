@@ -496,6 +496,11 @@ impl AppState {
             }
             RuntimeEvent::MessageUpdated(_) => {}
             RuntimeEvent::Log(line) => self.push_log(line),
+            RuntimeEvent::RoutingSnapshot(_)
+            | RuntimeEvent::RecordedFrames(_)
+            | RuntimeEvent::Alerts(_)
+            | RuntimeEvent::SurveyAskResult { .. }
+            | RuntimeEvent::SurveyCheckResult { .. } => {}
         }
     }
 

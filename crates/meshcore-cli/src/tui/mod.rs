@@ -520,6 +520,7 @@ fn handle_connect_key(app: &mut AppState, key: KeyEvent, rt: &RuntimeHandle) {
                     ConnectRow::Serial(p) => {
                         rt.send(RuntimeCmd::Connect(TransportTarget::Serial {
                             port_name: p.port_name,
+                            options: None,
                         }));
                     }
                     ConnectRow::Ble(d) => {

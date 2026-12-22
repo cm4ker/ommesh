@@ -69,6 +69,7 @@ impl ConnectionArgs {
         if let Some(port) = &self.serial {
             return Ok(Some(TransportTarget::Serial {
                 port_name: port.trim().to_string(),
+                options: None,
             }));
         }
         if let Some(raw) = &self.tcp {

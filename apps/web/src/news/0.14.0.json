@@ -1,0 +1,84 @@
+{
+  "version": "0.14.0",
+  "date": "2026-12-22",
+  "items": [
+    {
+      "kind": "new",
+      "en": {
+        "title": "Native Android app",
+        "text": "Ommesh for Android is now native Kotlin, Compose and Rust instead of WebView — faster launch, 120 FPS lists and maps, with automatic import of your chats and settings."
+      },
+      "ru": {
+        "title": "Нативное приложение для Android",
+        "text": "Ommesh для Android переписан с WebView на нативный Compose и Rust — быстрый запуск, плавные 120 FPS в чатах и на карте, а вся история и настройки переносятся сами."
+      }
+    },
+    {
+      "kind": "new",
+      "show": "radio/connection",
+      "en": {
+        "title": "Up to four radios connected at once",
+        "text": "Keep pocket Bluetooth and home Wi-Fi radios online together across Android, iOS, desktop and web, switch from the header pill, and see which radio each notice came from."
+      },
+      "ru": {
+        "title": "До четырёх радио одновременно",
+        "text": "Держите подключёнными сразу несколько радио по Bluetooth, USB и Wi-Fi, переключайтесь нажатием по шапке и сразу видьте в уведомлениях, с какого радио пришло сообщение."
+      }
+    },
+    {
+      "kind": "new",
+      "en": {
+        "title": "Mini-apps and LoRa games",
+        "text": "A new Apps tab runs sandboxed mini-apps over MCRS v2 with Chess, Checkers, Battleship, a LoRa calculator, and a catalog that installs and updates apps on its own."
+      },
+      "ru": {
+        "title": "Мини-приложения и игры по LoRa",
+        "text": "Во вкладке «Приложения» появились Шахматы, Шашки, Морской бой по LoRa, калькулятор и каталог мини-приложений, который ставит и обновляет их без обновления Ommesh."
+      }
+    },
+    {
+      "kind": "new",
+      "show": "chats",
+      "en": {
+        "title": "Assembled long messages, reaction badges and fast search",
+        "text": "Split (1/N) messages join into one bubble with per-part SNR, new reactions mark chats with a heart button to jump to them, and search stays instant on huge histories."
+      },
+      "ru": {
+        "title": "Сборка длинных сообщений, реакции и быстрый поиск",
+        "text": "Разбитые сообщения (1/N) собираются в одно облако, новые реакции отмечают чаты сердечком с переходом к ним, а поиск работает мгновенно на десятках тысяч сообщений."
+      }
+    },
+    {
+      "kind": "new",
+      "show": "mesh",
+      "en": {
+        "title": "Community coverage map, dB pings and ommesh-fw",
+        "text": "Toggle nw.ommesh.ru coverage cells right on the map, see dB numbers on route pings, renew a node's way back in one tap, and get capability-aware ommesh-fw console hints."
+      },
+      "ru": {
+        "title": "Общая карта покрытия, пинг в дБ и ommesh-fw",
+        "text": "Включайте соты покрытия nw.ommesh.ru прямо на карте, смотрите SNR пинга в дБ, обновляйте путь назад одной кнопкой и пользуйтесь подсказками консоли для ommesh-fw."
+      }
+    },
+    {
+      "kind": "fix",
+      "en": "Auto-tidy no longer drops heard nodes with a lagging clock.",
+      "ru": "Уборка контактов не удаляет слышимые узлы со сбитыми часами."
+    },
+    {
+      "kind": "fix",
+      "en": "Android BLE pairing, discovery and duplicate messages fixed.",
+      "ru": "Исправлены сопряжение BLE, поиск радио и дубли на Android."
+    },
+    {
+      "kind": "fix",
+      "en": "Smooth Android Network map, wardriving and landscape split.",
+      "ru": "Плавная карта «Сети», вардрайв и альбомный режим на Android."
+    },
+    {
+      "kind": "fix",
+      "en": "Readable multipart bubbles in Onyx and cleaner TCP/USB links.",
+      "ru": "Контраст составных сообщений в «Ониксе» и стабильный TCP/USB."
+    }
+  ]
+}

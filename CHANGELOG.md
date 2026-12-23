@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+### Chats
+- When sharing a radio between phone and desktop, messages synced after being disconnected now bring along who heard and relayed them (repeater count, names, SNR, and hop chains for both outgoing and incoming messages) as well as direct message delivery confirmations, round-trip time, and routes.
+
 ### Android
 - Fixed S3 photo uploads always failing with "Upload failed" on Android (#233): `BitmapFactory.decodeStream` with `inJustDecodeBounds = true` no longer aborts photo compression, small thumbnails (`<= 128×128`) are no longer recycled while returned, and S3 endpoint host/default-port normalization now matches AWS SigV4.
 - Fixed mini-app background packet processing stalling on Android and in multi-radio setups (#233): increased the headless worker timeout to 10 s with diagnostic logging, resumed paused pending queues when returning to the foreground or opening the mini-app (draining queued moves directly into the live WebView once ready in FIFO order), and replayed pending inboxes across all connected radios rather than only the active tab.

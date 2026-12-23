@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+### Android
+- Fixed S3 photo uploads always failing with "Upload failed" on Android (#233): `BitmapFactory.decodeStream` with `inJustDecodeBounds = true` no longer aborts photo compression, small thumbnails (`<= 128×128`) are no longer recycled while returned, and S3 endpoint host/default-port normalization now matches AWS SigV4.
+- Fixed mini-app background packet processing stalling on Android and in multi-radio setups (#233): increased the headless worker timeout to 10 s with diagnostic logging, resumed paused pending queues when returning to the foreground or opening the mini-app (draining queued moves directly into the live WebView once ready in FIFO order), and replayed pending inboxes across all connected radios rather than only the active tab.
+
+### Fixes
+- Fixed a `peerData` drain race in the Rust session and radio mux (#233) where an incoming `MCRS_SUB_PEER_DATA_WAITING` push during an active sync or a client sync racing `Source::PeerQueue` could leave packets unread until the next push or reconnect.
+
 ## 0.14.1 — 2026-12-22
 
 ### Mesh and Spooler (MCSP v2.1)

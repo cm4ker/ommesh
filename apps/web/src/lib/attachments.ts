@@ -4,8 +4,9 @@
  * work here is the bucket: its settings, the signature on each upload, the
  * photo squeezed before it goes and the link built short enough for a message.
  *
- * The secret never leaves the device and never enters a backup: it signs every
- * request here, and only the signature travels.
+ * The secret never enters a backup: each upload is signed locally, and S3
+ * settings sync only between your paired phone and computer when Shared
+ * settings is enabled.
  */
 
 import { useSyncExternalStore } from "react";
@@ -30,7 +31,7 @@ export interface AttachmentsSettings {
    * endpoint means a path, since a port cannot be a subdomain. Set by hand for
    * a bucket behind a proxy on the web's own port, which auto cannot tell apart.
    */
-  pathStyle?: boolean;
+  pathStyle?: boolean | undefined;
 }
 
 export const ATTACH_DEFAULTS: AttachmentsSettings = {
@@ -54,7 +55,9 @@ export function getAttachments(): AttachmentsSettings {
 }
 
 export function setAttachments(patch: Partial<AttachmentsSettings>): void {
-  settings = { ...settings, ...patch };
+  const next: AttachmentsSettings = { ...settings, ...patch };
+  if ("pathStyle" in patch && patch.pathStyle === undefined) delete next.pathStyle;
+  settings = next;
   writeSetting(KEY, settings);
   for (const listener of listeners) listener();
 }

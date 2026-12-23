@@ -2,6 +2,9 @@ package dev.cm4ker.meshnet.app.session
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import dev.cm4ker.meshnet.app.attachments.AttachmentsEngine
 import dev.cm4ker.meshnet.app.routing.NeighbourSort
 import dev.cm4ker.meshnet.app.routing.RoutingEngine
 import dev.cm4ker.meshnet.app.ui.theme.AllOmmeshThemes
@@ -28,6 +31,8 @@ class SettingsSyncEngine(private val host: Host) {
     interface OneSetting {
         val key: String
         val fallback: Any?
+        /** Whether backup snapshots include this setting; false keeps S3 secrets out of backups. */
+        val includeInBackup: Boolean get() = true
         fun read(): Any?
         fun write(value: Any?)
         fun valid(value: Any?): Boolean
@@ -220,6 +225,7 @@ class SettingsSyncEngine(private val host: Host) {
     fun snapshot(): JSONObject = synchronized(lock) {
         val out = JSONObject()
         for (one in ones.values) {
+            if (!one.includeInBackup) continue
             val v = one.read()
             if (canonicalJson(v) != canonicalJson(one.fallback)) {
                 out.put(one.key, v ?: JSONObject.NULL)
@@ -245,7 +251,7 @@ class SettingsSyncEngine(private val host: Host) {
             val (family, id) = splitName(name)
             if (id == null) {
                 val one = ones[family] ?: continue
-                if (!one.valid(raw)) continue
+                if (!one.includeInBackup || !one.valid(raw)) continue
                 one.write(raw)
                 seen[name] = canonicalJson(one.read())
                 written++
@@ -360,12 +366,15 @@ class AndroidSharedSettingsSync(
     private val radioKeyProvider: () -> String?,
     private val tellPeer: (key: String, value: ByteArray) -> Unit
 ) {
+    private val appContext: Context = context.applicationContext
     private val appPrefs: SharedPreferences =
-        context.getSharedPreferences(AppSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(AppSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
     private val mapPrefs: SharedPreferences =
-        context.getSharedPreferences(MAP_PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(MAP_PREFS_NAME, Context.MODE_PRIVATE)
+    private val attachPrefs: SharedPreferences =
+        appContext.getSharedPreferences(AttachmentsEngine.PREFS_NAME, Context.MODE_PRIVATE)
     private val syncPrefs: SharedPreferences =
-        context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
 
     val engine: SettingsSyncEngine = SettingsSyncEngine(object : SettingsSyncEngine.Host {
         override fun side(): String? = sideProvider()
@@ -387,8 +396,14 @@ class AndroidSharedSettingsSync(
 
     private var appPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var mapPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var attachPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private val attachDebounceHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
+    private val attachLookRunnable = Runnable { engine.look() }
 
     init {
+        AttachmentsEngine.load(appContext)
         registerAll()
     }
 
@@ -411,6 +426,20 @@ class AndroidSharedSettingsSync(
             mapPrefsListener = listener
             mapPrefs.registerOnSharedPreferenceChangeListener(listener)
         }
+        if (attachPrefsListener == null) {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                // Debounce keystrokes while editing S3 URLs/keys in AttachmentsServerSubPage.
+                val h = attachDebounceHandler
+                if (h != null) {
+                    h.removeCallbacks(attachLookRunnable)
+                    h.postDelayed(attachLookRunnable, ATTACH_SYNC_DEBOUNCE_MS)
+                } else {
+                    engine.look()
+                }
+            }
+            attachPrefsListener = listener
+            attachPrefs.registerOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     fun stopObserving() {
@@ -418,6 +447,9 @@ class AndroidSharedSettingsSync(
         appPrefsListener = null
         mapPrefsListener?.let { mapPrefs.unregisterOnSharedPreferenceChangeListener(it) }
         mapPrefsListener = null
+        attachDebounceHandler?.removeCallbacks(attachLookRunnable)
+        attachPrefsListener?.let { attachPrefs.unregisterOnSharedPreferenceChangeListener(it) }
+        attachPrefsListener = null
     }
 
     fun syncScopes() = engine.syncScopes()
@@ -834,6 +866,67 @@ class AndroidSharedSettingsSync(
             }
         })
 
+        // S3 attachment settings sync one field per entry so each stays well inside the 176-byte
+        // BLE frame limit, and `includeInBackup = false` keeps credentials out of backup files.
+        engine.share(object : SettingsSyncEngine.OneSetting {
+            override val key = "s3On"
+            override val fallback: Any = false
+            override val includeInBackup = false
+            override fun read(): Any = AttachmentsEngine.load(appContext).enabled
+            override fun write(value: Any?) {
+                val v = value as? Boolean ?: return
+                AttachmentsEngine.update(appContext) { it.copy(enabled = v) }
+            }
+            override fun valid(value: Any?): Boolean = value is Boolean
+        })
+        fun shareS3String(
+            settingKey: String,
+            getter: (dev.cm4ker.meshnet.app.attachments.AttachmentsSettings) -> String,
+            setter: (dev.cm4ker.meshnet.app.attachments.AttachmentsSettings, String) -> dev.cm4ker.meshnet.app.attachments.AttachmentsSettings
+        ) {
+            engine.share(object : SettingsSyncEngine.OneSetting {
+                override val key = settingKey
+                override val fallback: Any = ""
+                override val includeInBackup = false
+                override fun read(): Any = getter(AttachmentsEngine.load(appContext))
+                override fun write(value: Any?) {
+                    val v = value as? String ?: return
+                    if (v.length > S3_FIELD_MAX_LEN) return
+                    AttachmentsEngine.update(appContext) { setter(it, v) }
+                }
+                override fun valid(value: Any?): Boolean =
+                    value is String && value.length <= S3_FIELD_MAX_LEN
+            })
+        }
+        shareS3String("s3Endpoint", { it.endpoint }, { s, v -> s.copy(endpoint = v) })
+        shareS3String("s3Bucket", { it.bucket }, { s, v -> s.copy(bucket = v) })
+        shareS3String("s3Region", { it.region }, { s, v -> s.copy(region = v) })
+        shareS3String("s3AccessKey", { it.accessKey }, { s, v -> s.copy(accessKey = v) })
+        shareS3String("s3SecretKey", { it.secretKey }, { s, v -> s.copy(secretKey = v) })
+        shareS3String("s3PublicBase", { it.publicBase }, { s, v -> s.copy(publicBase = v) })
+        engine.share(object : SettingsSyncEngine.OneSetting {
+            override val key = "s3PathStyle"
+            override val fallback: Any = "auto"
+            override val includeInBackup = false
+            override fun read(): Any = when (AttachmentsEngine.load(appContext).pathStyle) {
+                true -> "path"
+                false -> "host"
+                null -> "auto"
+            }
+            override fun write(value: Any?) {
+                val choice = (value as? String)?.trim()?.lowercase(Locale.US) ?: return
+                val next = when (choice) {
+                    "path" -> true
+                    "host" -> false
+                    "auto" -> null
+                    else -> return
+                }
+                AttachmentsEngine.update(appContext) { it.copy(pathStyle = next) }
+            }
+            override fun valid(value: Any?): Boolean =
+                (value as? String)?.trim()?.lowercase(Locale.US) in VALID_S3_PATH_STYLES
+        })
+
         // ---- 10 per-ID setting families ----
 
         engine.shareEach(object : SettingsSyncEngine.ManySetting {
@@ -1101,6 +1194,9 @@ class AndroidSharedSettingsSync(
         private const val PREFIX_BATTERY = "battery_type_"
         private const val PREFIX_ANTENNA = "ant_h_"
         private const val RECENT_REACTIONS_LIMIT = 12
+        private const val S3_FIELD_MAX_LEN = 128
+        private const val ATTACH_SYNC_DEBOUNCE_MS = 600L
+        private val VALID_S3_PATH_STYLES = setOf("auto", "path", "host")
 
         private val VALID_THEME_IDS: Set<String> by lazy { AllOmmeshThemes.map { it.id }.toSet() }
         private val REPLACED_THEMES = mapOf("amber" to "catppuccin-mocha")

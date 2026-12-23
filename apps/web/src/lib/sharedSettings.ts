@@ -16,6 +16,7 @@ import type { PeerSide } from "@meshnet/meshcore";
 import { findTheme } from "../theme/themes.js";
 import { getPreference, setPreference } from "../theme/store.js";
 import { setAntennaHeight, antennaHeights } from "./antennas.js";
+import { getAttachments, setAttachments } from "./attachments.js";
 import { BATTERY_TYPES, batteryTypes, setBatteryType } from "./batteryType.js";
 import { getBlocks, setBlock, type Block } from "./blocked.js";
 import { BACKGROUNDS, backgroundPrefs, setBackground, setBackgroundScale, setBackgroundStrength, setChatBackground, type Background } from "./chatBackground.js";
@@ -117,6 +118,7 @@ export function startSharedSettings(): () => void {
 // ---- what is shared ----
 
 const isBool = (value: unknown): value is boolean => typeof value === "boolean";
+const isShortString = (value: unknown): value is string => typeof value === "string" && value.length <= 128;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 function oneOf<T extends string>(values: readonly T[]): (value: unknown) => value is T {
   return (value: unknown): value is T => values.includes(value as T);
@@ -209,6 +211,29 @@ sync.share<readonly string[]>({
   write: setRecentReactions,
   valid: (value): value is string[] => Array.isArray(value) && value.length <= RECENT_SIZE && value.every((e) => typeof e === "string" && e.length <= 16),
   fallback: [],
+});
+
+// S3 attachment settings sync one field per entry so each stays well inside the 176-byte BLE
+// frame limit, and `backup: false` keeps credentials out of exported backup files.
+type PathStyleChoice = "auto" | "path" | "host";
+const isPathStyleChoice = oneOf<PathStyleChoice>(["auto", "path", "host"]);
+sync.share<boolean>({ key: "s3On", read: () => getAttachments().enabled, write: (enabled) => setAttachments({ enabled }), valid: isBool, fallback: false, backup: false });
+sync.share<string>({ key: "s3Endpoint", read: () => getAttachments().endpoint, write: (endpoint) => setAttachments({ endpoint }), valid: isShortString, fallback: "", backup: false });
+sync.share<string>({ key: "s3Bucket", read: () => getAttachments().bucket, write: (bucket) => setAttachments({ bucket }), valid: isShortString, fallback: "", backup: false });
+sync.share<string>({ key: "s3Region", read: () => getAttachments().region, write: (region) => setAttachments({ region }), valid: isShortString, fallback: "", backup: false });
+sync.share<string>({ key: "s3AccessKey", read: () => getAttachments().accessKey, write: (accessKey) => setAttachments({ accessKey }), valid: isShortString, fallback: "", backup: false });
+sync.share<string>({ key: "s3SecretKey", read: () => getAttachments().secretKey, write: (secretKey) => setAttachments({ secretKey }), valid: isShortString, fallback: "", backup: false });
+sync.share<string>({ key: "s3PublicBase", read: () => getAttachments().publicBase, write: (publicBase) => setAttachments({ publicBase }), valid: isShortString, fallback: "", backup: false });
+sync.share<PathStyleChoice>({
+  key: "s3PathStyle",
+  read: () => {
+    const mode = getAttachments().pathStyle;
+    return mode === true ? "path" : mode === false ? "host" : "auto";
+  },
+  write: (choice) => setAttachments({ pathStyle: choice === "path" ? true : choice === "host" ? false : undefined }),
+  valid: isPathStyleChoice,
+  fallback: "auto",
+  backup: false,
 });
 
 sync.shareEach<Background>({ key: "chatBackground", entries: () => backgroundPrefs().chat, write: setChatBackground, valid: isBackground });

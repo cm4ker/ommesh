@@ -223,3 +223,29 @@ test("a snapshot holds what is set here, defaults and untouched pins left out, a
   assert.deepEqual(other.state.chats, { "ch:1": "planets" });
   assert.deepEqual(other.state.pins, { "r1/c:ab": { at: 7 } });
 });
+
+test("a setting with backup: false syncs between devices but never enters or restores from backup snapshots", () => {
+  const r = rig("computer").start();
+  let secret = "";
+  r.sync.share<string>({
+    key: "s3SecretKey",
+    read: () => secret,
+    write: (v) => (secret = v),
+    valid: (v): v is string => typeof v === "string" && v.length <= 128,
+    fallback: "",
+    backup: false,
+  });
+
+  // Syncs live over BLE peer entries (and receives updates back).
+  secret = "super-secret-key-1234";
+  r.at(5000).sync.look();
+  assert.deepEqual(r.told, [["s:s3SecretKey", [5000, "super-secret-key-1234"]]]);
+  r.hear("s:s3SecretKey", [7000, "rotated-secret"]);
+  assert.equal(secret, "rotated-secret");
+
+  // Never included in exported backup snapshots and never adopted from backup JSON.
+  const snap = r.sync.snapshot();
+  assert.equal("s3SecretKey" in snap, false);
+  assert.equal(r.sync.adopt({ s3SecretKey: "from-backup-file" }), 0);
+  assert.equal(secret, "rotated-secret");
+});

@@ -31,6 +31,8 @@ export interface One<T> {
   /** Whether a value from the other app is one this app takes. */
   valid(value: unknown): value is T;
   fallback: T;
+  /** Whether radio backup snapshots include this setting; defaults to true. False keeps secrets out of backup files. */
+  backup?: boolean;
 }
 
 /** A setting each chat or node may have of its own, by id. */
@@ -152,6 +154,7 @@ export class SettingsSync {
   snapshot(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const one of this.ones.values()) {
+      if (one.backup === false) continue;
       const value = one.read();
       if (json(value) !== json(one.fallback)) out[one.key] = value;
     }
@@ -168,7 +171,7 @@ export class SettingsSync {
       const { key, id } = split(name);
       if (id === null) {
         const one = this.ones.get(key);
-        if (!one?.valid(value)) continue;
+        if (!one || one.backup === false || !one.valid(value)) continue;
         one.write(value);
       } else {
         const many = this.manys.get(key);

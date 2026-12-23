@@ -232,4 +232,36 @@ class SharedSettingsSyncTest {
         assertEquals(BleDeviceRole.PHONE, phones[0].role)
         assertFalse(radios.any { it.device.address == remPhone.address })
     }
+
+    @Test
+    fun backupExcludedSettingSyncsOverPeerButNeverEntersOrAdoptsFromSnapshot() {
+        val host = FakeHost(currentSide = "phone", clockMs = 8_000L)
+        val engine = SettingsSyncEngine(host)
+        var secret = ""
+        engine.share(object : SettingsSyncEngine.OneSetting {
+            override val key = "s3SecretKey"
+            override val fallback: Any = ""
+            override val includeInBackup = false
+            override fun read(): Any = secret
+            override fun write(value: Any?) { secret = value as String }
+            override fun valid(value: Any?): Boolean = value is String && value.length <= 128
+        })
+
+        // Local change syncs to peer.
+        secret = "secret-from-phone"
+        engine.look()
+        assertEquals(1, host.sent.size)
+        assertEquals("s:s3SecretKey", host.sent[0].first)
+        assertEquals("""[8000,"secret-from-phone"]""", host.sent[0].second)
+
+        // Newer peer update applies locally.
+        engine.take("s:s3SecretKey", """[9000,"secret-from-desktop"]""".toByteArray())
+        assertEquals("secret-from-desktop", secret)
+
+        // Excluded from backup snapshot and ignored by backup adopt.
+        val snap = engine.snapshot()
+        assertFalse(snap.has("s3SecretKey"))
+        assertEquals(0, engine.adopt(JSONObject().put("s3SecretKey", "from-backup")))
+        assertEquals("secret-from-desktop", secret)
+    }
 }

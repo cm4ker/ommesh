@@ -2,6 +2,7 @@
   "CORSRules": [
     {
       "AllowedOrigins": [
+        "capacitor://localhost",
         "http://tauri.localhost",
         "tauri://localhost",
         "https://localhost",

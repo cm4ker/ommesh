@@ -1580,8 +1580,13 @@ fun MiniAppHostScreen(
         )
     }
 
+    val pageReady = remember(pkg.id, pkg.version, effectiveRadioKey, lang) {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+
     DisposableEffect(pkg.id, pkg.version, effectiveRadioKey, lang) {
         onDispose {
+            pageReady.set(false)
             webViewRef?.let { wv ->
                 runCatching {
                     wv.stopLoading()
@@ -1599,13 +1604,6 @@ fun MiniAppHostScreen(
         }
     }
 
-    fun pushGrantedPeers() {
-        val peersJson = jsSafeJson(
-            buildGrantedPeersJson(context, pkg.id, latestSnapshot, latestOnRouteStatus).toString()
-        )
-        evalJs("window.__ommeshHost && window.__ommeshHost.setPeers($peersJson);")
-    }
-
     fun deliverPacketToWebView(pkt: PeerDataPacket, peerName: String) {
         val prefix = pkt.senderPrefix.lowercase(Locale.US).take(12)
         MiniAppsStore.grantPeer(context, pkg.id, prefix)
@@ -1617,8 +1615,16 @@ fun MiniAppHostScreen(
             put("snr", pkt.snr)
             if (pkt.hops != null) put("hops", pkt.hops) else put("hops", JSONObject.NULL)
         }
-        pushGrantedPeers()
-        evalJs("window.__ommeshHost && window.__ommeshHost.onPacket(${jsSafeJson(obj.toString())});", pkt.radioKey)
+        val pktJson = jsSafeJson(obj.toString())
+        mainHandler.post {
+            if (latestRadioKey != pkt.radioKey) return@post
+            val wv = webViewRef ?: return@post
+            val peersJson = jsSafeJson(
+                buildGrantedPeersJson(context, pkg.id, latestSnapshot, latestOnRouteStatus).toString()
+            )
+            wv.evaluateJavascript("window.__ommeshHost && window.__ommeshHost.setPeers($peersJson);", null)
+            wv.evaluateJavascript("window.__ommeshHost && window.__ommeshHost.onPacket($pktJson);", null)
+        }
     }
 
     fun deliverUpdateToWebView(upd: PeerDataDelivery) {
@@ -1636,22 +1642,25 @@ fun MiniAppHostScreen(
         evalJs("window.__ommeshHost && window.__ommeshHost.onDelivery(${jsSafeJson(obj.toString())});")
     }
 
-    // Register as active foreground mini-app so MiniAppBackgroundRuntime routes packets straight here
-    DisposableEffect(pkg.id, pkg.appId, effectiveRadioKey) {
-        val unregister = MiniAppBackgroundRuntime.registerActiveHost(
-            object : ForegroundMiniAppHost {
-                override val radioKey = effectiveRadioKey
-                override val appSlug: String = pkg.id
-                override val appId: Int = pkg.appId
-                override fun onIncomingPacket(packet: PeerDataPacket, peerName: String) {
-                    deliverPacketToWebView(packet, peerName)
-                }
-
-                override fun onDeliveryUpdate(delivery: PeerDataDelivery) {
-                    deliverUpdateToWebView(delivery)
-                }
+    // Register as active foreground mini-app so MiniAppBackgroundRuntime holds off competing
+    // background workers while loading and drains queued + live packets once onPageFinished runs.
+    val foregroundHost = remember(pkg.id, pkg.appId, pkg.version, effectiveRadioKey, lang) {
+        object : ForegroundMiniAppHost {
+            override val radioKey = effectiveRadioKey
+            override val appSlug: String = pkg.id
+            override val appId: Int = pkg.appId
+            override val isReady: Boolean get() = pageReady.get() && webViewRef != null
+            override fun onIncomingPacket(packet: PeerDataPacket, peerName: String) {
+                deliverPacketToWebView(packet, peerName)
             }
-        )
+
+            override fun onDeliveryUpdate(delivery: PeerDataDelivery) {
+                deliverUpdateToWebView(delivery)
+            }
+        }
+    }
+    DisposableEffect(foregroundHost) {
+        val unregister = MiniAppBackgroundRuntime.registerActiveHost(foregroundHost)
         onDispose { unregister() }
     }
 
@@ -2505,6 +2514,13 @@ fun MiniAppHostScreen(
                                 val url = request?.url?.toString().orEmpty()
                                 if (url.startsWith("https://miniapp.invalid/")) return null
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                if (view === webViewRef && pageReady.compareAndSet(false, true)) {
+                                    MiniAppBackgroundRuntime.notifyActiveHostReady(foregroundHost)
+                                }
                             }
                         }
                         loadDataWithBaseURL("https://miniapp.invalid/", sandboxHtml, "text/html", "utf-8", null)

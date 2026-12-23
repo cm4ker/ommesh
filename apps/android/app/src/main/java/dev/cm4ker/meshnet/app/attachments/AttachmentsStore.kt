@@ -167,11 +167,19 @@ object AttachmentsEngine {
     fun hostOf(s: AttachmentsSettings = _settings.value): String =
         runCatching { URI(publicBase(s)).host.orEmpty() }.getOrDefault("")
 
+    private fun normalizedPort(uri: URI): Int {
+        val port = uri.port
+        if (port == -1) return -1
+        val isHttp = uri.scheme.equals("http", ignoreCase = true)
+        val isHttps = uri.scheme.equals("https", ignoreCase = true)
+        return if ((isHttp && port == 80) || (isHttps && port == 443)) -1 else port
+    }
+
     fun autoPathStyle(s: AttachmentsSettings): Boolean =
         runCatching {
             val uri = URI(s.endpoint.trim())
-            val host = uri.host.orEmpty()
-            uri.port != -1 || ipv4Regex.matches(host)
+            val host = uri.host.orEmpty().lowercase(Locale.US)
+            normalizedPort(uri) != -1 || ipv4Regex.matches(host)
         }.getOrDefault(false)
 
     private fun shortId(): String {
@@ -260,7 +268,10 @@ object AttachmentsEngine {
     private fun targetFor(s: AttachmentsSettings, key: String): Target {
         val uri = URI(s.endpoint.trim())
         val bucket = s.bucket.trim()
-        val hostWithPort = if (uri.port != -1) "${uri.host}:${uri.port}" else uri.host
+        val host = uri.host.orEmpty().lowercase(Locale.US)
+        require(host.isNotEmpty()) { "missing endpoint host" }
+        val port = normalizedPort(uri)
+        val hostWithPort = if (port != -1) "$host:$port" else host
         val pathStyle = s.pathStyle ?: autoPathStyle(s)
         return Target(
             host = if (pathStyle) hostWithPort else "$bucket.$hostWithPort",
@@ -314,15 +325,34 @@ object AttachmentsEngine {
 
     /* ---------- Photo compression (upright, max 1600px, <= 400KB, no EXIF) ---------- */
 
+    /**
+     * Reads image dimensions with `inJustDecodeBounds = true`.
+     * Note: Android's `BitmapFactory.decodeStream` always returns `null` when `inJustDecodeBounds`
+     * is set, populating only `bounds.outWidth` and `bounds.outHeight` (#233).
+     */
+    internal fun decodePhotoBounds(
+        openStream: () -> InputStream?,
+        decode: (InputStream, BitmapFactory.Options) -> Unit = { stream, opts ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    ): Pair<Int, Int> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val stream = openStream() ?: throw AttachException(AttachErrorCode.PHOTO)
+        stream.use { decode(it, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw AttachException(AttachErrorCode.PHOTO)
+        }
+        return bounds.outWidth to bounds.outHeight
+    }
+
     suspend fun compressPhoto(context: Context, picked: PickedAttachment): CompressedPhoto = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(picked.uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: throw AttachException(AttachErrorCode.PHOTO)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw AttachException(AttachErrorCode.PHOTO)
+        val (origWidth, origHeight) = decodePhotoBounds(
+            openStream = { resolver.openInputStream(picked.uri) }
+        )
 
         var sample = 1
-        val maxDim = max(bounds.outWidth, bounds.outHeight)
+        val maxDim = max(origWidth, origHeight)
         while (maxDim / (sample * 2) >= MAX_SIDE) sample *= 2
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -361,16 +391,21 @@ object AttachmentsEngine {
         val outMime = if (keepTransparency) "image/png" else "image/jpeg"
 
         val thumbScale = min(1f, 128f / max(decoded.width, decoded.height).toFloat())
-        val thumb = Bitmap.createScaledBitmap(
-            decoded,
-            max(1, (decoded.width * thumbScale).roundToInt()),
-            max(1, (decoded.height * thumbScale).roundToInt()),
-            true
-        )
+        val thumbW = max(1, (decoded.width * thumbScale).roundToInt())
+        val thumbH = max(1, (decoded.height * thumbScale).roundToInt())
+        val rawThumb = Bitmap.createScaledBitmap(decoded, thumbW, thumbH, true)
+        // Android returns `decoded` itself when target dimensions match; copy so recycling `decoded`
+        // in finally does not invalidate the returned preview bitmap.
+        val thumb = if (rawThumb === decoded) {
+            decoded.copy(decoded.config ?: Bitmap.Config.ARGB_8888, false)
+        } else {
+            rawThumb
+        }
 
         var best: ByteArray? = null
         var bestW = width
         var bestH = height
+        var returned = false
         try {
             val qualities = if (keepTransparency) listOf(100) else listOf(82, 70, 60, 50, 40)
             for (round in 0 until 3) {
@@ -402,6 +437,7 @@ object AttachmentsEngine {
                             bestH = height
                         }
                         if (bytes.size <= TARGET_BYTES) {
+                            returned = true
                             return@withContext CompressedPhoto(bytes, picked.name, outMime, width, height, thumb)
                         }
                     }
@@ -411,8 +447,10 @@ object AttachmentsEngine {
                 width = max(1, (width * 0.8f).roundToInt())
                 height = max(1, (height * 0.8f).roundToInt())
             }
+            val finalBytes = best ?: throw AttachException(AttachErrorCode.PHOTO)
+            returned = true
             return@withContext CompressedPhoto(
-                bytes = best ?: throw AttachException(AttachErrorCode.PHOTO),
+                bytes = finalBytes,
                 name = picked.name,
                 mimeType = outMime,
                 width = bestW,
@@ -420,7 +458,12 @@ object AttachmentsEngine {
                 thumb = thumb
             )
         } finally {
-            decoded.recycle()
+            if (!returned && thumb != null && thumb !== decoded) {
+                thumb.recycle()
+            }
+            if (thumb !== decoded || !returned) {
+                decoded.recycle()
+            }
         }
     }
 

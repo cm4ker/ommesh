@@ -293,19 +293,27 @@ impl Mux {
             }
             return;
         }
-        if frame.len() >= 2
-            && frame[0] == CMD_MCRS
-            && frame[1] == MCRS_SUB_SYNC_PEER_DATA
-            && !self.peer_inboxes[client.index()].is_empty()
-        {
-            if let Some(write) = write {
-                self.out.push(Effect::Written { write });
+        if frame.len() >= 2 && frame[0] == CMD_MCRS && frame[1] == MCRS_SUB_SYNC_PEER_DATA {
+            if !self.peer_inboxes[client.index()].is_empty() {
+                if let Some(write) = write {
+                    self.out.push(Effect::Written { write });
+                }
+                if let Some(pkt) = self.peer_inboxes[client.index()].pop_front() {
+                    self.events.push(Event::TakenPeerData(client, pkt.clone()));
+                    self.tell(client, pkt);
+                }
+                return;
             }
-            if let Some(pkt) = self.peer_inboxes[client.index()].pop_front() {
-                self.events.push(Event::TakenPeerData(client, pkt.clone()));
-                self.tell(client, pkt);
+            if self.draining_peer {
+                // PeerQueue is already draining the radio and will push every received packet
+                // into peer_inboxes plus notify attached clients. Answering empty locally avoids
+                // queueing a competing client sync behind PeerQueue.
+                if let Some(write) = write {
+                    self.out.push(Effect::Written { write });
+                }
+                self.tell(client, vec![RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA]);
+                return;
             }
-            return;
         }
         self.events.push(Event::Asked(frame.clone()));
         self.queue.push_back(Command {
@@ -878,23 +886,44 @@ impl Mux {
     }
 
     fn pump(&mut self) {
-        if !self.radio_ready || self.in_flight.is_some() {
-            return;
+        while self.radio_ready && self.in_flight.is_none() {
+            let Some(command) = self.queue.pop_front() else {
+                return;
+            };
+            if let Source::Client(client) = command.source {
+                if command.frame.len() >= 2
+                    && command.frame[0] == CMD_MCRS
+                    && command.frame[1] == MCRS_SUB_SYNC_PEER_DATA
+                {
+                    if let Some(pkt) = self.peer_inboxes[client.index()].pop_front() {
+                        if let Some(write) = command.write {
+                            self.out.push(Effect::Written { write });
+                        }
+                        self.events.push(Event::TakenPeerData(client, pkt.clone()));
+                        self.tell(client, pkt);
+                        continue;
+                    }
+                    if self.draining_peer {
+                        if let Some(write) = command.write {
+                            self.out.push(Effect::Written { write });
+                        }
+                        self.tell(client, vec![RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA]);
+                        continue;
+                    }
+                }
+            }
+            // Native asynchronous GATT adapters pair a following Written with *this*
+            // physical write. Keep this group adjacent; locally answered commands have
+            // standalone receipts. The Wait separates the next group when write is None.
+            self.out.push(Effect::ToRadio {
+                frame: command.frame.clone(),
+            });
+            if let Some(write) = command.write {
+                self.out.push(Effect::Written { write });
+            }
+            self.arm(&command);
+            self.in_flight = Some(command);
         }
-        let Some(command) = self.queue.pop_front() else {
-            return;
-        };
-        // Native asynchronous GATT adapters pair a following Written with *this*
-        // physical write. Keep this group adjacent; locally answered commands have
-        // standalone receipts. The Wait separates the next group when write is None.
-        self.out.push(Effect::ToRadio {
-            frame: command.frame.clone(),
-        });
-        if let Some(write) = command.write {
-            self.out.push(Effect::Written { write });
-        }
-        self.arm(&command);
-        self.in_flight = Some(command);
     }
 
     /// Whether an answer is the command's own. A radio open in two apps writes every answer to
@@ -2220,5 +2249,68 @@ mod tests {
         assert_eq!(rig.radio, v(&[SYNC]));
         rig.timeout();
         assert_eq!(rig.radio, v(&[SYNC, SYNC]));
+    }
+
+    #[test]
+    fn client_peer_data_sync_does_not_race_mux_peer_drain() {
+        let mut rig = Rig::new();
+        rig.attach(Page).up().radio_says(NO_MORE).clear();
+
+        let sync_pd = [CMD_MCRS, MCRS_SUB_SYNC_PEER_DATA];
+        let empty_pd = [RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA];
+        let push_pd = [PUSH_MCRS, MCRS_SUB_PEER_DATA_WAITING];
+        let pkt = vec![
+            RESP_MCRS,
+            MCRS_SUB_SYNC_PEER_DATA,
+            24,
+            0xaa,
+            0xbb,
+            0xcc,
+            0xdd,
+            0xee,
+            0xff,
+            0xff,
+            1,
+            0,
+            0,
+            0,
+            0x00,
+            0x01,
+            2,
+            0x04,
+            0x42,
+        ];
+
+        // Radio signals waiting peer data -> mux starts its own PeerQueue drain.
+        rig.radio_says(&push_pd);
+        assert_eq!(rig.radio, v(&[&sync_pd]));
+
+        // Client also sends syncPeerData while PeerQueue is in flight and peer_inbox is empty.
+        // Mux must answer empty locally rather than queueing a competing radio sync behind PeerQueue.
+        rig.client_says(Page, &sync_pd);
+        assert_eq!(rig.radio, v(&[&sync_pd]), "no competing radio sync queued");
+        assert_eq!(rig.page, v(&[&empty_pd]));
+        rig.clear();
+
+        // Radio answers PeerQueue with a real packet -> mux keeps it, notifies Page, and continues drain.
+        rig.radio_says(&pkt);
+        assert_eq!(rig.page, v(&[&push_pd]));
+        assert_eq!(rig.radio, v(&[&sync_pd]));
+        rig.clear();
+
+        // Page immediately pulls the packet out of mux.peer_inboxes while PeerQueue is still draining.
+        rig.client_says(Page, &sync_pd);
+        assert_eq!(rig.page, vec![pkt.clone()]);
+        assert!(rig.radio.is_empty());
+
+        // Page's follow-up sync sees empty peer_inbox while PeerQueue is in flight -> local empty reply.
+        rig.clear();
+        rig.client_says(Page, &sync_pd);
+        assert_eq!(rig.page, v(&[&empty_pd]));
+        assert!(rig.radio.is_empty());
+
+        // PeerQueue finishes on radio empty reply.
+        rig.radio_says(&empty_pd);
+        assert!(!rig.mux.draining_peer);
     }
 }

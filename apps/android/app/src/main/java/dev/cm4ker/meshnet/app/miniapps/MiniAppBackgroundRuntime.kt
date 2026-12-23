@@ -16,6 +16,8 @@ import dev.cm4ker.meshnet.app.model.SessionStatus
 import dev.cm4ker.meshnet.app.service.MessageNotifier
 import dev.cm4ker.meshnet.app.session.OmmeshController
 import dev.cm4ker.meshnet.app.session.RadioSessionManager
+import dev.cm4ker.meshnet.app.session.ScopedPeerDataDelivery
+import dev.cm4ker.meshnet.app.session.ScopedPeerDataPacket
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -69,6 +71,8 @@ interface ForegroundMiniAppHost {
     val radioKey: String
     val appSlug: String
     val appId: Int
+    /** False while the foreground WebView is still loading `window.__ommeshHost`. */
+    val isReady: Boolean get() = true
     fun onIncomingPacket(packet: PeerDataPacket, peerName: String)
     fun onDeliveryUpdate(delivery: PeerDataDelivery) {}
 }
@@ -78,13 +82,13 @@ interface ForegroundMiniAppHost {
  * Routes incoming MCRS v2 `PEER_DATA` packets when a mini-app UI is closed:
  * - Active foreground app -> forwarded directly into the mounted `MiniAppHostScreen`.
  * - Installed background app with `workerJs` -> executed sequentially in an ephemeral sandboxed
- *   headless `WebView` (2500ms timeout, zero network) applying KV patches, hub activities,
+ *   headless `WebView` (10s timeout, zero network) applying KV patches, hub activities,
  *   notifications via [MessageNotifier.notifyMiniApp], and optional LoRa auto-replies.
  * - Uninstalled/unknown `appId` -> buffered in [MiniAppsStore] pending inbox (max 32/appId)
  *   and notified via [MessageNotifier.notifyMiniApp]; replayed immediately upon installation.
  */
 object MiniAppBackgroundRuntime {
-    const val WORKER_TIMEOUT_MS = 2_500L
+    const val WORKER_TIMEOUT_MS = 10_000L
     const val MAX_AUTO_REPLIES = 2
     private const val WORKER_BASE_URL = "https://miniapp-worker.invalid/"
 
@@ -102,11 +106,27 @@ object MiniAppBackgroundRuntime {
 
     fun registerActiveHost(host: ForegroundMiniAppHost): () -> Unit {
         activeHost = host
+        if (host.isReady) {
+            MiniAppsStore.requestRetry(resume = true)
+        }
         return {
             if (activeHost === host) {
                 activeHost = null
+                MiniAppsStore.requestRetry(resume = true)
             }
         }
+    }
+
+    /** Called by `MiniAppHostScreen` once `WebViewClient.onPageFinished` installs `window.__ommeshHost`. */
+    fun notifyActiveHostReady(host: ForegroundMiniAppHost) {
+        if (activeHost === host && host.isReady) {
+            MiniAppsStore.requestRetry(resume = true)
+        }
+    }
+
+    /** Clears paused background retries when the user brings Ommesh back to the foreground. */
+    fun onAppForeground() {
+        MiniAppsStore.requestRetry(resume = true)
     }
 
     /** One subscriber per process/connection owner, never one per Activity. */
@@ -122,17 +142,50 @@ object MiniAppBackgroundRuntime {
     /** Multi-radio subscriber routing packets/deliveries from every connected slot to its owning radio. */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(context: Context, scope: CoroutineScope, manager: RadioSessionManager): Job {
-        val appCtx = context.applicationContext
-        MiniAppsStore.ensureLoaded(appCtx)
         val onSend: suspend (String, String, Int, ByteArray, PeerDataSendOptions) -> Boolean =
             { key, peer, id, bytes, options ->
                 val accepted = CompletableDeferred<Boolean>()
                 manager.sendMiniAppReply(key, peer, id, bytes, options) { accepted.complete(it.isSuccess) }
                 withTimeoutOrNull(10_000) { accepted.await() } ?: false
             }
+        val visibleRadioKey = manager.activeController
+            .flatMapLatest { it.snapshot }
+            .map { miniAppRadioKey(it.selfInfo?.publicKey) }
+            .distinctUntilChanged()
+        val readyRadioKeys = manager.slotSummaries
+            .map {
+                manager.allSlots()
+                    .mapNotNull { slot -> readyRadioKey(slot.snapshot.value) }
+                    .toSet()
+            }
+            .distinctUntilChanged()
         val snapshotFor: (String) -> SessionSnapshot = { rk ->
             manager.slotForRadioKey(rk)?.snapshot?.value ?: manager.currentController.snapshot.value
         }
+        return startMultiRadio(
+            context = context,
+            scope = scope,
+            scopedPackets = manager.scopedPeerPackets,
+            scopedDeliveries = manager.scopedPeerDeliveries,
+            visibleRadioKey = visibleRadioKey,
+            readyRadioKeys = readyRadioKeys,
+            snapshotFor = snapshotFor,
+            onSend = onSend
+        )
+    }
+
+    internal fun startMultiRadio(
+        context: Context,
+        scope: CoroutineScope,
+        scopedPackets: Flow<ScopedPeerDataPacket>,
+        scopedDeliveries: Flow<ScopedPeerDataDelivery>,
+        visibleRadioKey: Flow<String?>,
+        readyRadioKeys: Flow<Set<String>>,
+        snapshotFor: (String) -> SessionSnapshot,
+        onSend: suspend (String, String, Int, ByteArray, PeerDataSendOptions) -> Boolean
+    ): Job {
+        val appCtx = context.applicationContext
+        MiniAppsStore.ensureLoaded(appCtx)
         return scope.launch(Dispatchers.IO) {
             MiniAppsStore.setPacketReplayHandler { pkg, pending ->
                 replayPacket(appCtx, pkg, pending, { snapshotFor(pending.radioKey) }, onSend)
@@ -140,7 +193,7 @@ object MiniAppBackgroundRuntime {
             try {
                 _running.value = true
                 launch {
-                    manager.scopedPeerPackets.collect { scoped ->
+                    scopedPackets.collect { scoped ->
                         try {
                             handleIncomingPacket(
                                 context = appCtx,
@@ -156,7 +209,7 @@ object MiniAppBackgroundRuntime {
                     }
                 }
                 launch {
-                    manager.scopedPeerDeliveries.collect { scoped ->
+                    scopedDeliveries.collect { scoped ->
                         val host = activeHost
                         val snap = snapshotFor(scoped.radioKey)
                         if (host != null && host.appId == scoped.delivery.appId && host.radioKey == scoped.delivery.radioKey &&
@@ -166,37 +219,52 @@ object MiniAppBackgroundRuntime {
                         }
                     }
                 }
-                val activeSnapshots = manager.activeController.flatMapLatest { it.snapshot }
-                var previousKey: String? = null
+                var previousReadyKeys = emptySet<String>()
                 var previousInstall = -1L
-                val paused = mutableMapOf<Int, String>()
-                combine(
-                    activeSnapshots.map { miniAppRadioKey(it.selfInfo?.publicKey) to readyRadioKey(it) }.distinctUntilChanged(),
-                    MiniAppsStore.retrySignal
-                ) { keys, signal -> Triple(keys.first, keys.second, signal) }
-                    .collect { (visibleKey, readyKey, signal) ->
-                        try {
-                            MiniAppsStore.setActiveRadioKey(appCtx, visibleKey.orEmpty())
-                            if (readyKey != previousKey || signal.installs != previousInstall) paused.clear()
-                            previousKey = readyKey
-                            previousInstall = signal.installs
-                            if (readyKey != null) {
-                                for ((appId, packets) in MiniAppsStore.state.value.pending) {
-                                    val pkg = MiniAppsStore.findInstalledByAppId(appId) ?: continue
-                                    if (paused[appId] == packets.firstOrNull()?.recordId) continue
-                                    MiniAppsStore.retryPending(appCtx, pkg)
-                                    val head = MiniAppsStore.pendingPackets(appId).firstOrNull()
-                                    if (head != null && packets.any { it.recordId == head.recordId }) {
-                                        paused[appId] = head.recordId
-                                    } else paused.remove(appId)
+                var previousResume = -1L
+                val paused = mutableMapOf<Pair<String, Int>, String>()
+                combine(visibleRadioKey, readyRadioKeys, MiniAppsStore.retrySignal) { visibleKey, readyKeys, signal ->
+                    Triple(visibleKey, readyKeys, signal)
+                }.collect { (visibleKey, readyKeys, signal) ->
+                    try {
+                        MiniAppsStore.setActiveRadioKey(appCtx, visibleKey.orEmpty())
+                        if (signal.installs != previousInstall || signal.resumes != previousResume) {
+                            paused.clear()
+                        } else if (readyKeys != previousReadyKeys) {
+                            val changed = (readyKeys - previousReadyKeys) + (previousReadyKeys - readyKeys)
+                            paused.keys.removeAll { it.first in changed }
+                        }
+                        previousReadyKeys = readyKeys
+                        previousInstall = signal.installs
+                        previousResume = signal.resumes
+                        // Replay pending inboxes across every connected ready radio, prioritizing the visible tab.
+                        val orderedKeys = buildList {
+                            if (visibleKey != null && visibleKey in readyKeys) add(visibleKey)
+                            for (rk in readyKeys) if (rk != visibleKey) add(rk)
+                        }
+                        for (rk in orderedKeys) {
+                            val pendingMap = MiniAppsStore.pendingForRadio(appCtx, rk)
+                            for ((appId, packets) in pendingMap) {
+                                val pkg = MiniAppsStore.findInstalledByAppId(appId) ?: continue
+                                val pauseKey = rk to appId
+                                if (paused[pauseKey] == packets.firstOrNull()?.recordId) continue
+                                MiniAppsStore.retryPendingForRadio(appCtx, rk, pkg) {
+                                    readyRadioKey(snapshotFor(rk)) == rk
+                                }
+                                val head = MiniAppsStore.pendingPacketsForRadio(appCtx, rk, appId).firstOrNull()
+                                if (head != null && packets.any { it.recordId == head.recordId }) {
+                                    paused[pauseKey] = head.recordId
+                                } else {
+                                    paused.remove(pauseKey)
                                 }
                             }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            android.util.Log.w("MiniAppRuntime", "Could not reload pending invitations", failure)
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.w("MiniAppRuntime", "Could not reload pending invitations", failure)
                     }
+                }
             } finally {
                 _running.value = false
                 MiniAppsStore.setPacketReplayHandler(null)
@@ -243,15 +311,19 @@ object MiniAppBackgroundRuntime {
                 }
                 var previousKey: String? = null
                 var previousInstall = -1L
+                var previousResume = -1L
                 val paused = mutableMapOf<Int, String>()
                 combine(snapshots.map { miniAppRadioKey(it.selfInfo?.publicKey) to readyRadioKey(it) }.distinctUntilChanged(),
                         MiniAppsStore.retrySignal) { keys, signal -> Triple(keys.first, keys.second, signal) }
                     .collect { (visibleKey, readyKey, signal) ->
                     try {
                         MiniAppsStore.setActiveRadioKey(appCtx, visibleKey.orEmpty())
-                        if (readyKey != previousKey || signal.installs != previousInstall) paused.clear()
+                        if (readyKey != previousKey || signal.installs != previousInstall || signal.resumes != previousResume) {
+                            paused.clear()
+                        }
                         previousKey = readyKey
                         previousInstall = signal.installs
+                        previousResume = signal.resumes
                         if (readyKey != null) {
                             for ((appId, packets) in MiniAppsStore.state.value.pending) {
                                 val pkg = MiniAppsStore.findInstalledByAppId(appId) ?: continue
@@ -287,6 +359,19 @@ object MiniAppBackgroundRuntime {
         val snap = current()
         if (readyRadioKey(snap) != pending.radioKey) return@withLock false
         try {
+            val host = activeHost
+            if (host != null && host.radioKey == pending.radioKey &&
+                (host.appSlug == pkg.id || host.appId == pkg.appId)
+            ) {
+                // While the foreground WebView is still loading, hold off instead of running
+                // a competing headless worker; notifyActiveHostReady resumes direct delivery.
+                if (!host.isReady) return@withLock false
+                MiniAppsStore.grantPeer(appCtx, pkg.id, pending.peerPrefix)
+                val packet = PeerDataPacket(pending.peerPrefix, pending.appId, pending.payload,
+                    pending.timestamp, pending.snr, pending.hops, pending.radioKey)
+                host.onIncomingPacket(packet, pending.peerName)
+                return@withLock true
+            }
             MiniAppsStore.grantPeer(appCtx, pkg.id, pending.peerPrefix)
             val packet = PeerDataPacket(pending.peerPrefix, pending.appId, pending.payload,
                 pending.timestamp, pending.snr, pending.hops, pending.radioKey)
@@ -358,8 +443,13 @@ object MiniAppBackgroundRuntime {
 
         val host = activeHost
         if (host != null && host.radioKey == key && readyRadioKey(current()) == key && (host.appSlug == installed.id || host.appId == installed.appId)) {
-            MiniAppsStore.grantPeer(context, installed.id, peerPrefix)
-            host.onIncomingPacket(packet, peerName)
+            if (host.isReady && !MiniAppsStore.hasPendingForRadio(context, key, installed.appId)) {
+                MiniAppsStore.grantPeer(context, installed.id, peerPrefix)
+                host.onIncomingPacket(packet, peerName)
+                return
+            }
+            // Keep FIFO order when earlier packets are still queued or the WebView is still loading.
+            deferPacket(context, packet, peerName, requestRetry = host.isReady)
             return
         }
 
@@ -674,7 +764,8 @@ object MiniAppBackgroundRuntime {
                             }
 
                             @JavascriptInterface
-                            fun onError(@Suppress("UNUSED_PARAMETER") message: String) {
+                            fun onError(message: String) {
+                                android.util.Log.w("MiniAppRuntime", "Worker ${pkg.id} error: $message")
                                 resultDeferred.complete(null)
                             }
                         },
@@ -704,11 +795,16 @@ object MiniAppBackgroundRuntime {
                     }
                 }
             ) {
-                withTimeoutOrNull(WORKER_TIMEOUT_MS) { resultDeferred.await() }
+                val res = withTimeoutOrNull(WORKER_TIMEOUT_MS) { resultDeferred.await() }
+                if (res == null && !resultDeferred.isCompleted) {
+                    android.util.Log.w("MiniAppRuntime", "Worker ${pkg.id} timed out after ${WORKER_TIMEOUT_MS}ms")
+                }
+                res
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            android.util.Log.w("MiniAppRuntime", "Worker ${pkg.id} failed", failure)
             null
         }
     }

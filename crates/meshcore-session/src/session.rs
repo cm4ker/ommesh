@@ -1699,6 +1699,7 @@ pub struct MeshSession {
     draining_messages: bool,
     message_check_pending: bool,
     draining_peer_data: bool,
+    peer_data_check_pending: bool,
     sync_channels_remaining: u8,
     probed_empty_channels: HashSet<u8>,
     verified_channels: HashSet<u8>, // queried on this link, never restored from storage
@@ -1827,6 +1828,7 @@ impl MeshSession {
             draining_messages: false,
             message_check_pending: false,
             draining_peer_data: false,
+            peer_data_check_pending: false,
             sync_channels_remaining: 0,
             probed_empty_channels: HashSet::new(),
             verified_channels: HashSet::new(),
@@ -2284,6 +2286,7 @@ impl MeshSession {
         self.draining_messages = false;
         self.message_check_pending = false;
         self.draining_peer_data = false;
+        self.peer_data_check_pending = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
         self.verified_channels.clear();
@@ -2415,6 +2418,7 @@ impl MeshSession {
         self.draining_messages = false;
         self.message_check_pending = false;
         self.draining_peer_data = false;
+        self.peer_data_check_pending = false;
         self.sync_channels_remaining = 0;
         self.probed_empty_channels.clear();
         self.verified_channels.clear();
@@ -9097,9 +9101,12 @@ impl MeshSession {
                         let supports_pd = has_mcrs_cap(Some(&info), CAP_PEER_DATA);
                         self.alerts_discovered(Some(&info));
                         self.mcrs = Some(info);
-                        if supports_pd && !self.draining_peer_data {
-                            self.draining_peer_data = true;
-                            self.enqueue_sync_peer_data(now_ms, out);
+                        if supports_pd {
+                            if self.draining_peer_data {
+                                self.peer_data_check_pending = true;
+                            } else {
+                                self.enqueue_sync_peer_data(now_ms, out);
+                            }
                         }
                         return (true, true);
                     }
@@ -9147,7 +9154,7 @@ impl MeshSession {
                         return (false, false);
                     }
                 }
-                self.draining_peer_data = false;
+                self.finish_peer_data_drain(now_ms, out);
                 (false, false)
             }
             PendingOp::SendPeerData {
@@ -9659,7 +9666,7 @@ impl MeshSession {
                 (true, true)
             }
             PendingOp::SyncPeerData => {
-                self.draining_peer_data = false;
+                self.finish_peer_data_drain(now_ms, out);
                 (false, false)
             }
             PendingOp::SendPeerData {
@@ -10615,9 +10622,14 @@ impl MeshSession {
                 (false, false)
             }
             Frame::McrsPush { sub, .. } if sub == SUB_PEER_DATA_WAITING => {
-                if self.status != SessionStatus::Connecting && !self.draining_peer_data {
-                    self.draining_peer_data = true;
-                    self.enqueue_sync_peer_data(now_ms, out);
+                // A waiting push can race an empty reply already on its way from the radio or mux.
+                // Coalesce the burst so the drain always re-checks once the in-flight read ends.
+                if matches!(self.status, SessionStatus::Syncing | SessionStatus::Ready) {
+                    if self.draining_peer_data {
+                        self.peer_data_check_pending = true;
+                    } else {
+                        self.enqueue_sync_peer_data(now_ms, out);
+                    }
                 }
                 (false, false)
             }
@@ -10749,10 +10761,22 @@ impl MeshSession {
         self.translate_client_effects(eff, now_ms, out);
     }
 
+    fn finish_peer_data_drain(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
+        self.draining_peer_data = false;
+        if std::mem::take(&mut self.peer_data_check_pending) {
+            self.enqueue_sync_peer_data(now_ms, out);
+        }
+    }
+
     fn enqueue_sync_peer_data(&mut self, now_ms: i64, out: &mut Vec<SessionEffect>) {
-        let Some(client) = self.client.as_mut() else {
+        if !matches!(self.status, SessionStatus::Syncing | SessionStatus::Ready) {
+            return;
+        }
+        let Some(client) = self.client.as_mut().filter(|c| !c.is_closed()) else {
             return;
         };
+        self.draining_peer_data = true;
+        self.peer_data_check_pending = false;
         let (id, eff) = client.enqueue_mcrs(SUB_SYNC_PEER_DATA, None);
         self.pending.insert(id, PendingOp::SyncPeerData);
         self.translate_client_effects(eff, now_ms, out);

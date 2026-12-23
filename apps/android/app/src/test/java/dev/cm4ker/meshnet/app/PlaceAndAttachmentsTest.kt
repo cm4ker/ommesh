@@ -1,8 +1,11 @@
 package dev.cm4ker.meshnet.app
 
+import dev.cm4ker.meshnet.app.attachments.AttachErrorCode
+import dev.cm4ker.meshnet.app.attachments.AttachException
 import dev.cm4ker.meshnet.app.attachments.AttachKind
 import dev.cm4ker.meshnet.app.attachments.AttachmentsEngine
 import dev.cm4ker.meshnet.app.attachments.AttachmentsSettings
+import java.io.ByteArrayInputStream
 import dev.cm4ker.meshnet.app.location.LatLon
 import dev.cm4ker.meshnet.app.location.PhoneFix
 import dev.cm4ker.meshnet.app.location.PlaceFormat
@@ -108,5 +111,48 @@ class PlaceAndAttachmentsTest {
         assertTrue(url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"))
         assertTrue(url.contains("X-Amz-SignedHeaders=host"))
         assertTrue(url.contains("X-Amz-Signature="))
+
+        // Uppercase host and explicit default HTTPS port match JS URL normalization and SigV4 host header.
+        val upperAndDefaultPort = s.copy(endpoint = "https://S3.Example.RU:443")
+        assertFalse(AttachmentsEngine.autoPathStyle(upperAndDefaultPort))
+        assertEquals(url, AttachmentsEngine.presignPut(upperAndDefaultPort, "p/abcdef01.jpg", Date(1_700_000_000_000L)))
+    }
+
+    @Test
+    fun decodePhotoBoundsSucceedsWhenInJustDecodeBoundsReturnsNullBitmap() {
+        var closed = false
+        val stream = object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+            override fun close() {
+                closed = true
+                super.close()
+            }
+        }
+        val (w, h) = AttachmentsEngine.decodePhotoBounds(
+            openStream = { stream },
+            decode = { _, opts ->
+                assertTrue(opts.inJustDecodeBounds)
+                opts.outWidth = 4032
+                opts.outHeight = 3024
+            }
+        )
+        assertEquals(4032, w)
+        assertEquals(3024, h)
+        assertTrue("stream must be closed after bounds decode", closed)
+
+        val missingErr = runCatching {
+            AttachmentsEngine.decodePhotoBounds(openStream = { null })
+        }.exceptionOrNull() as? AttachException
+        assertEquals(AttachErrorCode.PHOTO, missingErr?.code)
+
+        val invalidErr = runCatching {
+            AttachmentsEngine.decodePhotoBounds(
+                openStream = { ByteArrayInputStream(ByteArray(0)) },
+                decode = { _, opts ->
+                    opts.outWidth = 0
+                    opts.outHeight = 0
+                }
+            )
+        }.exceptionOrNull() as? AttachException
+        assertEquals(AttachErrorCode.PHOTO, invalidErr?.code)
     }
 }

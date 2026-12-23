@@ -190,13 +190,16 @@ object MiniAppsStore {
     private val lock = Any()
     private val _state = MutableStateFlow(MiniAppsState())
     val state: StateFlow<MiniAppsState> = _state.asStateFlow()
-    internal data class ReplaySignal(val arrivals: Long = 0, val installs: Long = 0)
+    internal data class ReplaySignal(val arrivals: Long = 0, val installs: Long = 0, val resumes: Long = 0)
     private val _retrySignal = MutableStateFlow(ReplaySignal())
     internal val retrySignal = _retrySignal.asStateFlow()
-    internal fun requestRetry(installed: Boolean = false) = synchronized(lock) {
+    internal fun requestRetry(installed: Boolean = false, resume: Boolean = false) = synchronized(lock) {
         val old = _retrySignal.value
-        _retrySignal.value = if (installed) old.copy(installs = old.installs + 1)
-                             else old.copy(arrivals = old.arrivals + 1)
+        _retrySignal.value = old.copy(
+            arrivals = if (!installed && !resume) old.arrivals + 1 else old.arrivals,
+            installs = if (installed) old.installs + 1 else old.installs,
+            resumes = if (resume) old.resumes + 1 else old.resumes
+        )
     }
 
 
@@ -923,6 +926,44 @@ object MiniAppsStore {
     suspend fun retryPending(context: Context, pkg: MiniAppPackage): List<PendingMiniAppPacket> =
         withContext(Dispatchers.IO) { ensureLoaded(context); replayPendingInternal(pkg, packetReplayHandler) }
 
+    internal suspend fun retryPendingForRadio(
+        context: Context,
+        radioKey: String,
+        pkg: MiniAppPackage,
+        isRadioReady: () -> Boolean = { true }
+    ): List<PendingMiniAppPacket> = withContext(Dispatchers.IO) {
+        ensureLoaded(context)
+        val handler = packetReplayHandler ?: return@withContext emptyList()
+        val key = miniAppRadioKey(radioKey) ?: return@withContext emptyList()
+        if (pkg.appId == 0) return@withContext emptyList()
+        val store = synchronized(lock) { inbox } ?: return@withContext emptyList()
+        try {
+            store.replay(key, pkg.appId, { if (isRadioReady()) key else null }) { pkt -> handler(pkg, pkt) }
+        } finally {
+            synchronized(lock) {
+                if (activeRadioKey == key) _state.value = _state.value.copy(pending = store.listAll(key))
+            }
+        }
+    }
+
+    internal fun pendingForRadio(context: Context, radioKey: String): Map<Int, List<PendingMiniAppPacket>> {
+        ensureLoaded(context)
+        val key = miniAppRadioKey(radioKey) ?: return emptyMap()
+        val store = synchronized(lock) { inbox } ?: return emptyMap()
+        return store.listAll(key)
+    }
+
+    internal fun pendingPacketsForRadio(context: Context, radioKey: String, appId: Int): List<PendingMiniAppPacket> {
+        ensureLoaded(context)
+        val key = miniAppRadioKey(radioKey) ?: return emptyList()
+        if (appId !in 1..65535) return emptyList()
+        val store = synchronized(lock) { inbox } ?: return emptyList()
+        return store.list(key, appId)
+    }
+
+    internal fun hasPendingForRadio(context: Context, radioKey: String, appId: Int): Boolean =
+        pendingPacketsForRadio(context, radioKey, appId).isNotEmpty()
+
     fun uninstall(context: Context, id: String) {
         ensureLoaded(context)
         synchronized(lock) {
@@ -1375,6 +1416,7 @@ object MiniAppsStore {
             pendingOpenActivity = null
             packetReplayHandler = null
             _state.value = MiniAppsState()
+            _retrySignal.value = ReplaySignal()
         }
     }
 }

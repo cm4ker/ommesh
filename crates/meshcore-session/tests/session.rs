@@ -1169,6 +1169,53 @@ fn mcrs_peer_data_round_trip() {
     )));
     // Empty frame finishes drain
     session.on_frame(&[RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA], now + 320);
+
+    // 3. Push arriving while a syncPeerData read is already in flight must not be dropped:
+    // once the in-flight read gets an empty reply, the session must immediately re-check.
+    let eff = session.on_frame(&[PUSH_MCRS, MCRS_SUB_PEER_DATA_WAITING], now + 400);
+    let frames = sent_frames(&eff);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].1, vec![CMD_MCRS, MCRS_SUB_SYNC_PEER_DATA]);
+    ack_writes(&mut session, &eff, now + 400);
+
+    // Second push arrives before the first read's empty response comes back.
+    let eff = session.on_frame(&[PUSH_MCRS, MCRS_SUB_PEER_DATA_WAITING], now + 410);
+    assert!(
+        sent_frames(&eff).is_empty(),
+        "coalesces while syncPeerData is already in flight"
+    );
+
+    // Empty reply for the first read triggers one follow-up syncPeerData.
+    let eff = session.on_frame(&[RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA], now + 420);
+    let frames = sent_frames(&eff);
+    assert_eq!(frames.len(), 1, "re-checks peer data after coalesced push");
+    assert_eq!(frames[0].1, vec![CMD_MCRS, MCRS_SUB_SYNC_PEER_DATA]);
+    ack_writes(&mut session, &eff, now + 420);
+
+    let mut incoming2 = ByteWriter::new();
+    incoming2
+        .u8(RESP_MCRS)
+        .u8(MCRS_SUB_SYNC_PEER_DATA)
+        .i8(24)
+        .bytes(&[0xAA; 6])
+        .u8(0xff)
+        .u32(1_750_000_009)
+        .u16(0x0101)
+        .u8(2)
+        .bytes(&[4, 2]);
+    let eff = session.on_frame(&incoming2.into_bytes(), now + 430);
+    ack_writes(&mut session, &eff, now + 430);
+    assert!(eff.iter().any(|e| matches!(
+        e,
+        SessionEffect::PeerDataReceived { packet }
+            if packet.sender_prefix == "aaaaaaaaaaaa"
+                && packet.app_id == 0x0101
+                && packet.payload == vec![4, 2]
+    )));
+
+    // Empty reply with no new push finishes cleanly without looping.
+    let eff = session.on_frame(&[RESP_MCRS, MCRS_SUB_SYNC_PEER_DATA], now + 440);
+    assert!(sent_frames(&eff).is_empty());
 }
 
 #[test]

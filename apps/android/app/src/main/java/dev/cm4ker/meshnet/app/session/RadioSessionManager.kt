@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
+import dev.cm4ker.meshnet.app.miniapps.MiniAppBackgroundRuntime
 import dev.cm4ker.meshnet.app.model.ConnectStage
 import dev.cm4ker.meshnet.app.model.DomainHelpers
 import dev.cm4ker.meshnet.app.model.PeerDataSendOptions
@@ -614,6 +615,7 @@ class RadioSessionManager(private val appContext: Context) : MultiRadioHost {
             slot.onAppForeground()
         }
         _addSlot.value?.onAppForeground()
+        MiniAppBackgroundRuntime.onAppForeground()
     }
 
     fun onAppBackground() {

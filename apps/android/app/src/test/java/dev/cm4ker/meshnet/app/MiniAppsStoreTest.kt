@@ -1,5 +1,6 @@
 package dev.cm4ker.meshnet.app
 
+import dev.cm4ker.meshnet.app.miniapps.ForegroundMiniAppHost
 import dev.cm4ker.meshnet.app.miniapps.MiniAppActivity
 import dev.cm4ker.meshnet.app.miniapps.MiniAppBackgroundRuntime
 import dev.cm4ker.meshnet.app.miniapps.MiniAppCatalogItem
@@ -8,6 +9,8 @@ import dev.cm4ker.meshnet.app.miniapps.MiniAppsStore
 import dev.cm4ker.meshnet.app.miniapps.PendingMiniAppPacket
 import dev.cm4ker.meshnet.app.miniapps.RadioMiniAppInbox
 import dev.cm4ker.meshnet.app.miniapps.RateLimiter
+import dev.cm4ker.meshnet.app.session.ScopedPeerDataDelivery
+import dev.cm4ker.meshnet.app.session.ScopedPeerDataPacket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
@@ -688,5 +691,189 @@ class MiniAppsStoreTest {
         assertEquals(2, out.send.size)
         assertArrayEquals(byteArrayOf(1, 2, (-1).toByte()), out.send[0].payload)
         assertTrue(out.send[1].directOnly)
+    }
+
+    @Test
+    fun appForegroundAndOpeningMiniAppRecoverPausedPendingQueueInOrder() = runBlocking {
+        val files = Files.createTempDirectory("mini-app-recover").toFile()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext() = this
+            override fun getFilesDir(): File = files
+        }
+        val process = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        val key = "b".repeat(64)
+        val snapshot = SessionSnapshot(
+            status = SessionStatus.READY,
+            selfInfo = SelfInfo(1, 0, 0, key, 0.0, 0.0, 0, 0, 7, 5, "Receiver")
+        )
+        val packets = kotlinx.coroutines.channels.Channel<dev.cm4ker.meshnet.app.model.PeerDataPacket>(64)
+        try {
+            MiniAppsStore.setActiveRadioKey(context, key)
+            val pkg = MiniAppsStore.validateSideloadPackage(sampleOmapp(appId = 256, workerJs = "self.onPacket = () => ({})"))
+            MiniAppsStore.installAndReplay(context, pkg)
+
+            val workerCalls = kotlinx.coroutines.channels.Channel<Long>(8)
+            var failWorker = true
+            MiniAppBackgroundRuntime.workerExecutorOverride = { _, input ->
+                val ts = input.getJSONObject("packet").getLong("timestamp")
+                workerCalls.trySend(ts)
+                if (failWorker) null else MiniAppWorkerOutput(storageSet = mapOf("lastTs" to ts.toString()))
+            }
+
+            val collector = MiniAppBackgroundRuntime.start(
+                context, process, packets.receiveAsFlow(),
+                kotlinx.coroutines.flow.emptyFlow(), kotlinx.coroutines.flow.MutableStateFlow(snapshot)
+            ) { _, _, _, _, _ -> true }
+
+            val base = dev.cm4ker.meshnet.app.model.PeerDataPacket("aabbccddeeff", 256, byteArrayOf(1), 10, 1.0, 1, key)
+            packets.send(base)
+            kotlinx.coroutines.withTimeout(5_000) { assertEquals(10L, workerCalls.receive()) }
+            // Wait until the failed attempt leaves head paused in pending inbox.
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.yield()
+            }
+
+            // Bringing the app to foreground clears paused retries so the pending packet runs.
+            failWorker = false
+            MiniAppBackgroundRuntime.onAppForeground()
+            kotlinx.coroutines.withTimeout(5_000) {
+                assertEquals(10L, workerCalls.receive())
+                while (MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.yield()
+            }
+            assertEquals("10", MiniAppsStore.kvGet(context, pkg.id, "lastTs", key, pkg.permissions))
+
+            // Fail background worker again, then open the foreground mini-app host:
+            // while loading (!isReady), no competing worker runs and live arrivals queue in FIFO order;
+            // once notifyActiveHostReady fires, both queued moves drain straight into the live host.
+            failWorker = true
+            packets.send(base.copy(timestamp = 20))
+            kotlinx.coroutines.withTimeout(5_000) { assertEquals(20L, workerCalls.receive()) }
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.yield()
+            }
+
+            var hostReady = false
+            val delivered = java.util.Collections.synchronizedList(mutableListOf<Long>())
+            val host = object : ForegroundMiniAppHost {
+                override val radioKey = key
+                override val appSlug = pkg.id
+                override val appId = pkg.appId
+                override val isReady: Boolean get() = hostReady
+                override fun onIncomingPacket(packet: dev.cm4ker.meshnet.app.model.PeerDataPacket, peerName: String) {
+                    delivered.add(packet.timestamp)
+                }
+            }
+            val unregister = MiniAppBackgroundRuntime.registerActiveHost(host)
+            try {
+                // Live arrival while WebView is still loading must stay queued behind ts=20.
+                packets.send(base.copy(timestamp = 21))
+                kotlinx.coroutines.withTimeout(5_000) {
+                    while (MiniAppsStore.pendingPackets(256).size != 2) kotlinx.coroutines.yield()
+                }
+                assertTrue(delivered.isEmpty())
+                assertNull(kotlinx.coroutines.withTimeoutOrNull(100) { workerCalls.receive() })
+
+                // WebView onPageFinished marks host ready -> drains both ts=20 and ts=21 directly to host.
+                hostReady = true
+                MiniAppBackgroundRuntime.notifyActiveHostReady(host)
+                kotlinx.coroutines.withTimeout(5_000) {
+                    while (delivered.size < 2 || MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.yield()
+                }
+                assertEquals(listOf(20L, 21L), delivered)
+                // Headless background worker was bypassed completely for the active foreground host.
+                assertNull(kotlinx.coroutines.withTimeoutOrNull(100) { workerCalls.receive() })
+            } finally {
+                unregister()
+            }
+
+            collector.cancel()
+            collector.join()
+        } finally {
+            process.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            MiniAppBackgroundRuntime.workerExecutorOverride = null
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun multiRadioReplaysNonActiveReadyRadioWithoutSwitchingTabs() = runBlocking {
+        val files = Files.createTempDirectory("mini-app-multiradio").toFile()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext() = this
+            override fun getFilesDir(): File = files
+        }
+        val process = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        val keyA = "a".repeat(64)
+        val keyB = "c".repeat(64)
+        fun readySnap(k: String, name: String) = SessionSnapshot(
+            status = SessionStatus.READY,
+            selfInfo = SelfInfo(1, 0, 0, k, 0.0, 0.0, 0, 0, 7, 5, name)
+        )
+        val snapA = readySnap(keyA, "RadioA")
+        val snapB = readySnap(keyB, "RadioB")
+        val scopedPackets = kotlinx.coroutines.channels.Channel<ScopedPeerDataPacket>(64)
+        val visibleKey = kotlinx.coroutines.flow.MutableStateFlow<String?>(keyA)
+        val readyKeys = kotlinx.coroutines.flow.MutableStateFlow(setOf(keyA, keyB))
+        try {
+            MiniAppsStore.setActiveRadioKey(context, keyA)
+            val pkg = MiniAppsStore.validateSideloadPackage(sampleOmapp(appId = 256, workerJs = "self.onPacket = () => ({})"))
+            MiniAppsStore.installAndReplay(context, pkg)
+
+            val processed = kotlinx.coroutines.channels.Channel<String>(8)
+            var failA = true
+            MiniAppBackgroundRuntime.workerExecutorOverride = { _, input ->
+                val selfPrefix = input.getJSONObject("self").getString("keyPrefix")
+                val ts = input.getJSONObject("packet").getLong("timestamp")
+                processed.trySend("$selfPrefix:$ts")
+                if (selfPrefix == keyA.take(12) && failA) {
+                    null
+                } else {
+                    MiniAppWorkerOutput(storageSet = mapOf("move" to ts.toString()))
+                }
+            }
+
+            val collector = MiniAppBackgroundRuntime.startMultiRadio(
+                context = context,
+                scope = process,
+                scopedPackets = scopedPackets.receiveAsFlow(),
+                scopedDeliveries = kotlinx.coroutines.flow.emptyFlow<ScopedPeerDataDelivery>(),
+                visibleRadioKey = visibleKey,
+                readyRadioKeys = readyKeys,
+                snapshotFor = { rk -> if (rk == keyB) snapB else snapA },
+                onSend = { _, _, _, _, _ -> true }
+            )
+
+            // RadioA is visible and fails once -> paused for RadioA only.
+            val pktA = dev.cm4ker.meshnet.app.model.PeerDataPacket("112233445566", 256, byteArrayOf(1), 100, 1.0, 1, keyA)
+            scopedPackets.send(ScopedPeerDataPacket(keyA, pktA, snapA))
+            kotlinx.coroutines.withTimeout(5_000) { assertEquals("${keyA.take(12)}:100", processed.receive()) }
+
+            // RadioB is NOT the active displayed tab, yet its incoming packet replays immediately into RadioB KV.
+            val pktB = dev.cm4ker.meshnet.app.model.PeerDataPacket("665544332211", 256, byteArrayOf(2), 200, 2.0, 0, keyB)
+            scopedPackets.send(ScopedPeerDataPacket(keyB, pktB, snapB))
+            kotlinx.coroutines.withTimeout(5_000) {
+                assertEquals("${keyB.take(12)}:200", processed.receive())
+                while (MiniAppsStore.hasPendingForRadio(context, keyB, 256)) kotlinx.coroutines.yield()
+            }
+            assertEquals("200", MiniAppsStore.kvGet(context, pkg.id, "move", keyB, pkg.permissions))
+            assertNull(MiniAppsStore.kvGet(context, pkg.id, "move", keyA, pkg.permissions))
+            assertTrue(MiniAppsStore.hasPendingForRadio(context, keyA, 256))
+
+            // Foreground resume unpauses RadioA and processes its pending packet cleanly.
+            failA = false
+            MiniAppBackgroundRuntime.onAppForeground()
+            kotlinx.coroutines.withTimeout(5_000) {
+                assertEquals("${keyA.take(12)}:100", processed.receive())
+                while (MiniAppsStore.hasPendingForRadio(context, keyA, 256)) kotlinx.coroutines.yield()
+            }
+            assertEquals("100", MiniAppsStore.kvGet(context, pkg.id, "move", keyA, pkg.permissions))
+
+            collector.cancel()
+            collector.join()
+        } finally {
+            process.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            MiniAppBackgroundRuntime.workerExecutorOverride = null
+            files.deleteRecursively()
+        }
     }
 }

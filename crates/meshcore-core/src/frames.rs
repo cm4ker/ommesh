@@ -335,6 +335,16 @@ pub fn entry_key(frame: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// Whether a frame is a per-message telemetry peer entry (`e:` echoes or `d:` DM delivery),
+/// kept in its own inbox bucket so busy chats never displace settings or read marks.
+pub fn is_meta_entry(frame: &[u8]) -> bool {
+    let Some(head) = entry_key(frame) else {
+        return false;
+    };
+    let key = &head[3..];
+    key.starts_with(b"e:") || key.starts_with(b"d:")
+}
+
 /// A chat the other app read, as far as the newest message it has read there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadMark {

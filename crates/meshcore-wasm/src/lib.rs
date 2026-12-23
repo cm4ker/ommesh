@@ -274,13 +274,72 @@ pub fn peer_keep() -> Vec<u8> {
 }
 
 #[wasm_bindgen(js_name = peerSaved)]
-pub fn peer_saved(n: u32, m: u32) -> Vec<u8> {
-    peer::peer_saved(n, m)
+pub fn peer_saved(n: u32, m: u32, k: Option<u32>) -> Vec<u8> {
+    peer::peer_saved_meta(n, m, k.unwrap_or(0))
 }
 
 #[wasm_bindgen(js_name = peerEntry)]
 pub fn peer_entry(key: &str, value: &[u8]) -> Result<Vec<u8>, JsError> {
     peer::peer_entry(key, value).map_err(err)
+}
+
+#[wasm_bindgen(js_name = isMetaEntryKey)]
+pub fn is_meta_entry_key(key: &str) -> bool {
+    peer::is_meta_entry_key(key)
+}
+
+#[wasm_bindgen(js_name = echoEntryKey)]
+pub fn echo_entry_key(outgoing: bool, conversation: &str, timestamp: u32, hash: u32) -> String {
+    peer::echo_entry_key(outgoing, conversation, timestamp, hash)
+}
+
+#[wasm_bindgen(js_name = parseEchoKey)]
+pub fn parse_echo_key(key: &str) -> Result<JsValue, JsError> {
+    match peer::parse_echo_key(key) {
+        Some(k) => to_js(&k),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = echoEntryValue)]
+pub fn echo_entry_value(echoes: JsValue, max_bytes: usize) -> Result<Vec<u8>, JsError> {
+    let list: Vec<peer::PeerEcho> = from_js(echoes)?;
+    Ok(peer::echo_entry_value(&list, max_bytes))
+}
+
+#[wasm_bindgen(js_name = echoesOf)]
+pub fn echoes_of(value: &[u8]) -> Result<JsValue, JsError> {
+    match peer::echoes_of(value) {
+        Some(e) => to_js(&e),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = deliveryEntryKey)]
+pub fn delivery_entry_key(conversation: &str, timestamp: u32, hash: u32) -> String {
+    peer::delivery_entry_key(conversation, timestamp, hash)
+}
+
+#[wasm_bindgen(js_name = parseDeliveryKey)]
+pub fn parse_delivery_key(key: &str) -> Result<JsValue, JsError> {
+    match peer::parse_delivery_key(key) {
+        Some(k) => to_js(&k),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = deliveryEntryValue)]
+pub fn delivery_entry_value(delivery: JsValue) -> Result<Vec<u8>, JsError> {
+    let d: peer::PeerDelivery = from_js(delivery)?;
+    Ok(peer::delivery_entry_value(&d))
+}
+
+#[wasm_bindgen(js_name = deliveryOf)]
+pub fn delivery_of(value: &[u8]) -> Result<JsValue, JsError> {
+    match peer::delivery_of(value) {
+        Some(d) => to_js(&d),
+        None => Ok(JsValue::NULL),
+    }
 }
 
 #[wasm_bindgen(js_name = readMarkValue)]

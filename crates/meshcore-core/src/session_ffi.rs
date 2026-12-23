@@ -4995,7 +4995,7 @@ mod tests {
         handshake_ffi_session(s, "Receiver", &[0x66; 32], now);
         let hello = s.from_radio(vec![PEER, PEER_HELLO, 2, 0], now + 50);
         assert!(hello.iter().any(|a| matches!(a, SessionAction::SendFrame { frame, .. }
-                  if frame.as_slice() == [PEER, PEER_KEEP, KEEP_MIRRORS])));
+                  if frame.as_slice() == [PEER, PEER_KEEP, KEEP_MIRRORS | KEEP_META])));
         ack_first_write(s, &hello, now + 51);
     }
 

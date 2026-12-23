@@ -5,7 +5,24 @@ import { AdvType, Cmd, ContactFlag, ErrCode, Push, ReqType, Resp, TxtType } from
 import { MCRS_VERSION, McepFeatureId, McrsBoard, McrsCap, McrsRole, McrsSub } from "./protocol/mcrs.js";
 import { groupDataPayload, groupTextPayload, heardGroupTextPayload } from "./protocol/group.js";
 import { crockford, decodeReaction, encodeReaction, messageHash, REACTION_DATA_TYPE } from "./protocol/reaction.js";
-import { PEER_ENTRY, PEER_HELLO, peerEntry, peerKeep, peerSaved, readMarkOf, readMarkValue, textHash } from "./protocol/peer.js";
+import {
+  PEER_ENTRY,
+  PEER_HELLO,
+  deliveryEntryKey,
+  deliveryEntryValue,
+  deliveryOf,
+  echoEntryKey,
+  echoEntryValue,
+  echoesOf,
+  parseDeliveryKey,
+  parseEchoKey,
+  peerEntry,
+  peerKeep,
+  peerSaved,
+  readMarkOf,
+  readMarkValue,
+  textHash,
+} from "./protocol/peer.js";
 import { canControl, channelConversation, PushRefusedError, CLOCK_RESET_TIME, ClockAheadError, contactConversation, isTrusted, KEYLESS_CONVERSATION, MeshSession, mergeHistory, NodeCommandError, pathHashes, routeKey, splitChannelText, traceLegs, type ChannelRecord, type ContactRecord, type MessageRecord, type PersistedState, type StatusSample } from "./session.js";
 import { BaseTransport } from "./transport.js";
 import { TimeoutError, TransportClosedError } from "./client.js";
@@ -5072,5 +5089,141 @@ test("a previously removed contact that advertises again gets a fresh lastHeardA
   const returned = session.getState().contacts[bobHex]!;
   assert.equal(returned.lastHeardAt, clock);
   assert.equal(session.getState().removed[bobHex], undefined);
+  await session.disconnect();
+});
+
+test("offline phone-to-desktop sync carries channel echoes (who heard and count) and DM delivery status", async () => {
+  const storage = new MemoryStorage();
+  // Desktop was paired earlier (so contacts/channels are persisted), went offline, and now reconnects.
+  const initial = new ScriptedRadio();
+  initial.shared = "computer";
+  initial.relayVersion = 3;
+  const session = new MeshSession({ storage, now: () => 1_700_000_000_000 });
+  await session.connect(initial);
+  await session.disconnect();
+
+  const radio = new ScriptedRadio();
+  radio.shared = "computer";
+  radio.relayVersion = 3;
+
+  const outTs = 1_700_000_100;
+  const dmTs = 1_700_000_200;
+  const inTs = 1_700_000_060;
+  const bobConv = contactConversation(toHex(BOB));
+
+  // Outgoing channel mirror + phone's e: entry queued while desktop was offline.
+  const outCmd = new ByteWriter().u8(Cmd.SendChannelTxtMsg).u8(TxtType.Plain).u8(0).u32(outTs).string("Going to Amur").toBytes();
+  const outEchoKey = echoEntryKey(true, "ch:0", outTs, textHash("Going to Amur"));
+  const outEchoVal = echoEntryValue(
+    [
+      { path: ["79"], snr: 8.5 },
+      { path: ["79", "32"], snr: -2.25 },
+    ],
+    140,
+  );
+
+  // Outgoing DM d: arriving BEFORE its mirror (out-of-order) + mirror.
+  const dmCmd = new ByteWriter().u8(Cmd.SendTxtMsg).u8(TxtType.Plain).u8(0).u32(dmTs).bytes(BOB.subarray(0, 6)).string("Direct check").toBytes();
+  const dmAns = new ByteWriter().u8(Resp.Sent).u8(1).u32(0x11223344).u32(3000).toBytes();
+  const dmDelKey = deliveryEntryKey(bobConv, dmTs, textHash("Direct check"));
+  const dmDelVal = deliveryEntryValue({ delivered: true, flood: true, roundTripMs: 1340, route: ["79", "aa"] });
+
+  // Incoming channel message + its relayed path echo.
+  const inEchoKey = echoEntryKey(false, "ch:0", inTs, textHash("Welcome back"));
+  const inEchoVal = echoEntryValue([{ path: ["7932"], snr: 5.0 }], 140);
+
+  radio.kept.push(
+    mirrorFrame(outCmd, new Uint8Array([Resp.Ok])),
+    peerEntry(outEchoKey, outEchoVal),
+    peerEntry(dmDelKey, dmDelVal),
+    mirrorFrame(dmCmd, dmAns),
+    peerEntry(inEchoKey, inEchoVal),
+  );
+  radio.queue.push(channelFrame(0, "Ann: Welcome back"));
+
+  const reconnected = new MeshSession({ storage, now: () => 1_700_000_900_000 });
+  await reconnected.connect(radio);
+  await tick(500);
+
+  const msgs = reconnected.getState().messages;
+  const outMsg = msgs.find((m) => m.text === "Going to Amur")!;
+  assert.equal(outMsg.direction, "out");
+  assert.equal(outMsg.status, "sent");
+  assert.deepEqual(outMsg.echoes, [
+    { path: ["79"], snr: 8.5 },
+    { path: ["79", "32"], snr: -2.25 },
+  ]);
+
+  const dmMsg = msgs.find((m) => m.text === "Direct check")!;
+  assert.equal(dmMsg.status, "delivered");
+  assert.equal(dmMsg.roundTripMs, 1340);
+  assert.equal(dmMsg.flood, true);
+  assert.deepEqual(dmMsg.route, ["79", "aa"]);
+
+  const inMsg = msgs.find((m) => m.text === "Welcome back")!;
+  assert.equal(inMsg.direction, "in");
+  assert.deepEqual(inMsg.echoes, [{ path: ["7932"], snr: 5 }]);
+
+  // Durable save acknowledgement reports 1 message, 2 mirrors, 3 meta entries (14-byte PEER_SAVED).
+  assert.deepEqual([...radio.told.at(-1)!], [...peerSaved(1, 2, 3)]);
+
+  // Applying peer echoes must NEVER loop an e: entry back to the peer.
+  const sentEchoEntries = radio.told.filter((f) => f[1] === PEER_ENTRY && fromUtf8(f.subarray(3, 3 + f[2]!)).startsWith("e:"));
+  assert.equal(sentEchoEntries.length, 0);
+
+  await reconnected.disconnect();
+});
+
+test("hearing repeater echoes or DM confirmation on a shared radio emits e: and d: peer entries", async () => {
+  const radio = new ScriptedRadio();
+  radio.shared = "phone";
+  radio.relayVersion = 3;
+  const session = new MeshSession({ now: () => 1_700_000_500_000 });
+  await session.connect(radio);
+
+  // Send a channel message and simulate two repeater echoes arriving close together.
+  const sent = await session.sendText("ch:0", "Testing echo sync");
+  const ch = session.getState().channels.find((c) => c.index === 0)!;
+  const payload = await groupTextPayload(fromHex(ch.secret), sent.timestamp, session.getState().self!.name, "Testing echo sync");
+  const raw1 = new ByteWriter().u8((5 << 2) | 1).u8(1).u8(0x79).bytes(payload).toBytes();
+  const raw2 = new ByteWriter().u8((5 << 2) | 1).u8(2).u8(0x79).u8(0x32).bytes(payload).toBytes();
+  radio.push(new ByteWriter().u8(Push.LogRxData).i8(32).i8(-85).bytes(raw1).toBytes());
+  radio.push(new ByteWriter().u8(Push.LogRxData).i8(12).i8(-95).bytes(raw2).toBytes());
+  await tick(1700);
+
+  const echoFrames = radio.told.filter((f) => f[1] === PEER_ENTRY && fromUtf8(f.subarray(3, 3 + f[2]!)).startsWith("e:"));
+  assert.equal(echoFrames.length, 1, "burst of echoes coalesces into one debounced e: entry");
+  const klen = echoFrames[0]![2]!;
+  const key = fromUtf8(echoFrames[0]!.subarray(3, 3 + klen));
+  const parsed = parseEchoKey(key)!;
+  assert.equal(parsed.outgoing, true);
+  assert.equal(parsed.conversation, "ch:0");
+  assert.equal(parsed.timestamp, sent.timestamp);
+  assert.equal(parsed.hash, textHash("Testing echo sync"));
+  assert.deepEqual(echoesOf(echoFrames[0]!.subarray(3 + klen)), [
+    { path: ["79"], snr: 8 },
+    { path: ["79", "32"], snr: 3 },
+  ]);
+
+  // Send a DM and confirm delivery -> emits d: PEER_ENTRY.
+  const bobConv = contactConversation(toHex(BOB));
+  const dm = await session.sendText(bobConv, "Hi Bob");
+  radio.push(new ByteWriter().u8(Push.SendConfirmed).u32(dm.ackTag!).u32(890).toBytes());
+  await tick();
+
+  const deliveryFrames = radio.told.filter((f) => f[1] === PEER_ENTRY && fromUtf8(f.subarray(3, 3 + f[2]!)).startsWith("d:"));
+  assert.equal(deliveryFrames.length, 1);
+  const dklen = deliveryFrames[0]![2]!;
+  const dkey = fromUtf8(deliveryFrames[0]!.subarray(3, 3 + dklen));
+  const dparsed = parseDeliveryKey(dkey)!;
+  assert.equal(dparsed.timestamp, dm.timestamp);
+  assert.equal(dparsed.hash, textHash("Hi Bob"));
+  assert.deepEqual(deliveryOf(deliveryFrames[0]!.subarray(3 + dklen)), {
+    delivered: true,
+    flood: false,
+    roundTripMs: 890,
+    route: null,
+  });
+
   await session.disconnect();
 });

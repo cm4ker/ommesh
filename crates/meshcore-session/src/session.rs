@@ -39,8 +39,11 @@ use meshcore_protocol::{
         PAYLOAD_TYPE_TXT_MSG,
     },
     peer::{
-        peer_entry, peer_keep, peer_saved, read_mark_of, read_mark_value, text_hash, PeerSide,
-        ReadMark, READ_MARK_PREFIX,
+        delivery_entry_key, delivery_entry_value, delivery_of, echo_entry_key, echo_entry_value,
+        echoes_of, is_meta_entry_key, parse_delivery_key, parse_echo_key, peer_entry,
+        peer_entry_max_value_len, peer_keep, peer_saved_meta, read_mark_of, read_mark_value,
+        text_hash, PeerDelivery, PeerDeliveryKey, PeerEcho, PeerEchoKey, PeerSide, ReadMark,
+        DELIVERY_PREFIX, ECHO_PREFIX, READ_MARK_PREFIX,
     },
     push::{
         read_pushed, read_subscribe_answer, subscribe_request, unsubscribe_request, PushThreshold,
@@ -1461,11 +1464,14 @@ enum TimerTarget {
     ChannelSilence { conversation: String, message_id: String },
     ReactionSilence { conversation: String, message_id: String, emoji: String },
     ReadMark { conversation: String },
+    EchoShare { conversation: String, message_id: String },
 }
 
 const KEEP_VERSION: u8 = 2;
 const MARK_DELAY_MS: u64 = 500;
+const ECHO_SHARE_DELAY_MS: u64 = 1500;
 const PENDING_MARK_MS: i64 = 60 * 60 * 1000;
+const PENDING_META_LIMIT: usize = 256;
 const MIRRORED_RETRY_S: u32 = 60 * 60;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1474,11 +1480,27 @@ struct PeerKeeping {
     told: u32,
     mirrors: u32,
     mirrors_told: u32,
+    meta: u32,
+    meta_told: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct PendingReadMark {
     mark: ReadMark,
+    until_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct PendingPeerEcho {
+    key: PeerEchoKey,
+    echoes: Vec<PeerEcho>,
+    until_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct PendingPeerDelivery {
+    key: PeerDeliveryKey,
+    delivery: PeerDelivery,
     until_ms: i64,
 }
 
@@ -1711,6 +1733,9 @@ pub struct MeshSession {
     mark_timers: HashMap<String, u64>,
     marks_told: HashMap<String, String>,
     pending_marks: HashMap<String, PendingReadMark>,
+    echo_share_timers: HashMap<String, u64>,
+    pending_echoes: HashMap<String, PendingPeerEcho>,
+    pending_deliveries: HashMap<String, PendingPeerDelivery>,
 }
 
 impl MeshSession {
@@ -1840,6 +1865,9 @@ impl MeshSession {
             mark_timers: HashMap::new(),
             marks_told: HashMap::new(),
             pending_marks: HashMap::new(),
+            echo_share_timers: HashMap::new(),
+            pending_echoes: HashMap::new(),
+            pending_deliveries: HashMap::new(),
         }
     }
 
@@ -2301,6 +2329,9 @@ impl MeshSession {
         self.mark_timers.clear();
         self.marks_told.clear();
         self.pending_marks.clear();
+        self.echo_share_timers.clear();
+        self.pending_echoes.clear();
+        self.pending_deliveries.clear();
         self.shared_at = None;
         self.active_resync = None;
         self.resync_progress = None;
@@ -2433,6 +2464,9 @@ impl MeshSession {
         self.mark_timers.clear();
         self.marks_told.clear();
         self.pending_marks.clear();
+        self.echo_share_timers.clear();
+        self.pending_echoes.clear();
+        self.pending_deliveries.clear();
         self.shared_at = None;
         // Hold any active DM auto-retry countdowns while offline; reconnect resumes them.
         for list in self.messages.values_mut() {
@@ -2840,6 +2874,15 @@ impl MeshSession {
                 if self.mark_timers.get(&conversation) == Some(&timer_id) {
                     self.mark_timers.remove(&conversation);
                     self.tell_mark(&conversation, now_ms, &mut out);
+                }
+            }
+            TimerTarget::EchoShare {
+                conversation,
+                message_id,
+            } => {
+                if self.echo_share_timers.get(&message_id) == Some(&timer_id) {
+                    self.echo_share_timers.remove(&message_id);
+                    self.tell_echoes(&conversation, &message_id, now_ms, &mut out);
                 }
             }
         }
@@ -4076,6 +4119,10 @@ impl MeshSession {
         if let Some(tid) = self.mark_timers.remove(conversation) {
             self.cancel_timer_id(tid, &mut out);
         }
+        self.pending_echoes
+            .retain(|_, p| !conv_matches_short(conversation, &p.key.conversation));
+        self.pending_deliveries
+            .retain(|_, p| !conv_matches_short(conversation, &p.key.conversation));
         if removed_msgs {
             self.ack_owners.retain(|_, owner| !matches!(owner, Some((conv, _)) if conv == conversation));
             out.push(SessionEffect::ConversationCleared {
@@ -9960,6 +10007,7 @@ impl MeshSession {
                     &mut rcmds,
                 );
                 self.apply_routing_cmds(rcmds, now_ms, out);
+                self.tell_delivery(&conv, &msg_id, now_ms, out);
                 (ack_heard, ack_heard)
             }
             Frame::NewAdvert { contact } => {
@@ -12703,6 +12751,7 @@ impl MeshSession {
             }
         });
         let mut cancel_silence = false;
+        let mut added = false;
         if let Some(list) = self.messages.get_mut(conversation) {
             if let Some(msg) = list.iter_mut().rev().find(|m| m.id == message_id) {
                 if msg.echoes.iter().any(|e| e.path.join(",") == dedup_key) {
@@ -12715,6 +12764,7 @@ impl MeshSession {
                     path: path.to_vec(),
                     by_name,
                 });
+                added = true;
                 if msg.direction == MessageDirection::Out {
                     cancel_silence = true;
                     // A relay may repeat the text before the first queue status.
@@ -12736,6 +12786,9 @@ impl MeshSession {
             if let Some(tid) = self.msg_silence_timers.remove(message_id) {
                 self.cancel_timer_id(tid, out);
             }
+        }
+        if added {
+            self.schedule_echo_share(conversation, message_id, out);
         }
     }
 
@@ -12944,6 +12997,7 @@ impl MeshSession {
                 }
             }
         }
+        self.adopt_pending_peer_meta(&conversation, &id, now_ms, out);
         self.adopt_pending_reactions(&conversation, &id, now_ms, out)
     }
 
@@ -13058,6 +13112,7 @@ impl MeshSession {
                 }
             }
         }
+        self.adopt_pending_peer_meta(&conversation, &id, now_ms, out);
         self.adopt_pending_reactions(&conversation, &id, now_ms, out)
     }
 
@@ -13985,25 +14040,32 @@ impl MeshSession {
 
     /// Has this relay handed us anything not yet covered by a durable save?
     pub fn peer_save_pending(&self) -> bool {
-        self.peer_keeping.as_ref().is_some_and(|k| k.taken > k.told || k.mirrors > k.mirrors_told)
+        self.peer_keeping.as_ref().is_some_and(|k| {
+            k.taken > k.told || k.mirrors > k.mirrors_told || k.meta > k.meta_told
+        })
     }
 
-    /// Reports durably saved inbox messages and mirrors to the phone's relay (`PEER_SAVED`),
-    /// called right after SQLite commits pending writes.
+    /// Reports durably saved inbox messages, mirrors, and per-message meta entries
+    /// to the phone's relay (`PEER_SAVED`), called right after SQLite commits pending writes.
     pub fn ack_peer_saved(&mut self, now_ms: i64) -> Vec<SessionEffect> {
         let mut out = Vec::new();
         let Some(keeping) = self.peer_keeping.as_mut() else {
             return out;
         };
-        if keeping.taken <= keeping.told && keeping.mirrors <= keeping.mirrors_told {
+        if keeping.taken <= keeping.told
+            && keeping.mirrors <= keeping.mirrors_told
+            && keeping.meta <= keeping.meta_told
+        {
             return out;
         }
         let taken = keeping.taken;
         let mirrors = keeping.mirrors;
+        let meta = keeping.meta;
         keeping.told = taken;
         keeping.mirrors_told = mirrors;
+        keeping.meta_told = meta;
         if let Some(client) = self.client.as_mut() {
-            let (_, effs) = client.enqueue_tell(peer_saved(taken, mirrors));
+            let (_, effs) = client.enqueue_tell(peer_saved_meta(taken, mirrors, meta));
             self.translate_client_effects(effs, now_ms, &mut out);
         }
         out
@@ -14030,6 +14092,12 @@ impl MeshSession {
     fn note_peer_mirror(&mut self) {
         if let Some(keeping) = self.peer_keeping.as_mut() {
             keeping.mirrors = keeping.mirrors.saturating_add(1);
+        }
+    }
+
+    fn note_peer_meta(&mut self) {
+        if let Some(keeping) = self.peer_keeping.as_mut() {
+            keeping.meta = keeping.meta.saturating_add(1);
         }
     }
 
@@ -14149,9 +14217,24 @@ impl MeshSession {
         now_ms: i64,
         out: &mut Vec<SessionEffect>,
     ) {
+        if is_meta_entry_key(key) {
+            self.note_peer_meta();
+        }
         if let Some(conv) = key.strip_prefix(READ_MARK_PREFIX) {
             if let Some(mark) = read_mark_of(value) {
                 self.take_read_mark(conv, mark, now_ms, out);
+            }
+            return;
+        }
+        if key.starts_with(ECHO_PREFIX) {
+            if let (Some(parsed), Some(echoes)) = (parse_echo_key(key), echoes_of(value)) {
+                self.take_peer_echoes(key, parsed, echoes, now_ms, out);
+            }
+            return;
+        }
+        if key.starts_with(DELIVERY_PREFIX) {
+            if let (Some(parsed), Some(delivery)) = (parse_delivery_key(key), delivery_of(value)) {
+                self.take_peer_delivery(key, parsed, delivery, now_ms, out);
             }
             return;
         }
@@ -14159,6 +14242,472 @@ impl MeshSession {
             key: key.to_string(),
             value: value.to_vec(),
         });
+    }
+
+    fn schedule_echo_share(
+        &mut self,
+        conversation: &str,
+        message_id: &str,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        if self.peer.is_none() || self.client.is_none() {
+            return;
+        }
+        if let Some(prev) = self.echo_share_timers.remove(message_id) {
+            self.cancel_timer_id(prev, out);
+        }
+        let tid = self.alloc_timer(
+            TimerTarget::EchoShare {
+                conversation: conversation.to_string(),
+                message_id: message_id.to_string(),
+            },
+            ECHO_SHARE_DELAY_MS,
+            out,
+        );
+        self.echo_share_timers.insert(message_id.to_string(), tid);
+    }
+
+    fn tell_echoes(
+        &mut self,
+        conversation: &str,
+        message_id: &str,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        if self.peer.is_none() || self.client.is_none() {
+            return;
+        }
+        let Some((outgoing, timestamp, hash, peer_echoes)) = self
+            .messages
+            .get(conversation)
+            .and_then(|list| list.iter().rev().find(|m| m.id == message_id))
+            .filter(|m| !m.echoes.is_empty())
+            .map(|m| {
+                let list = m
+                    .echoes
+                    .iter()
+                    .map(|e| PeerEcho {
+                        path: e.path.clone(),
+                        snr: e.snr,
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    m.direction == MessageDirection::Out,
+                    m.timestamp,
+                    text_hash(&m.text),
+                    list,
+                )
+            })
+        else {
+            return;
+        };
+        let key = echo_entry_key(outgoing, conversation, timestamp, hash);
+        let value = echo_entry_value(&peer_echoes, peer_entry_max_value_len(&key));
+        if value.is_empty() {
+            return;
+        }
+        self.send_peer_entry(&key, &value, now_ms, out);
+    }
+
+    fn tell_delivery(
+        &mut self,
+        conversation: &str,
+        message_id: &str,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        if self.peer.is_none() || self.client.is_none() || conversation.starts_with("ch:") {
+            return;
+        }
+        let Some((timestamp, hash, delivery)) = self
+            .messages
+            .get(conversation)
+            .and_then(|list| list.iter().rev().find(|m| m.id == message_id))
+            .filter(|m| {
+                m.direction == MessageDirection::Out && m.status == MessageStatus::Delivered
+            })
+            .map(|m| {
+                let route = m.route_hex.as_deref().map(|s| {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        Vec::new()
+                    } else {
+                        trimmed
+                            .split_whitespace()
+                            .map(|h| h.to_ascii_lowercase())
+                            .collect()
+                    }
+                });
+                (
+                    m.timestamp,
+                    text_hash(&m.text),
+                    PeerDelivery {
+                        delivered: true,
+                        flood: m.flood,
+                        round_trip_ms: m.round_trip_ms,
+                        route,
+                    },
+                )
+            })
+        else {
+            return;
+        };
+        let key = delivery_entry_key(conversation, timestamp, hash);
+        let value = delivery_entry_value(&delivery);
+        self.send_peer_entry(&key, &value, now_ms, out);
+    }
+
+    fn find_matching_message(
+        &self,
+        conv_short: &str,
+        outgoing: bool,
+        timestamp: u32,
+        hash: u32,
+    ) -> Option<(String, usize)> {
+        let dir = if outgoing {
+            MessageDirection::Out
+        } else {
+            MessageDirection::In
+        };
+        let matches_msg = |m: &MessageRecord| {
+            m.direction == dir
+                && text_hash(&m.text) == hash
+                && (m.timestamp.abs_diff(timestamp) <= 2 || m.past_stamps.contains(&timestamp))
+        };
+        if conv_short.starts_with("ch:") {
+            let list = self.messages.get(conv_short)?;
+            let idx = list.iter().rposition(matches_msg)?;
+            return Some((conv_short.to_string(), idx));
+        }
+        for (conv, list) in &self.messages {
+            if !conv_matches_short(conv, conv_short) {
+                continue;
+            }
+            if let Some(idx) = list.iter().rposition(matches_msg) {
+                return Some((conv.clone(), idx));
+            }
+        }
+        None
+    }
+
+    fn resolve_echo_by_name(&self, path: &[String]) -> Option<String> {
+        path.last().and_then(|hop| {
+            let hl = hop.to_ascii_lowercase();
+            let mut matches = self
+                .contacts
+                .values()
+                .filter(|c| c.public_key.starts_with(&hl) && !c.name.is_empty());
+            let first = matches.next()?;
+            if matches.next().is_none() {
+                Some(first.name.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn take_peer_echoes(
+        &mut self,
+        raw_key: &str,
+        key: PeerEchoKey,
+        echoes: Vec<PeerEcho>,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        let Some((conv, idx)) =
+            self.find_matching_message(&key.conversation, key.outgoing, key.timestamp, key.hash)
+        else {
+            self.pending_echoes.retain(|_, p| p.until_ms >= now_ms);
+            if let Some(existing) = self.pending_echoes.get_mut(raw_key) {
+                for echo in echoes {
+                    let dk = echo.path.join(",");
+                    if !existing.echoes.iter().any(|e| e.path.join(",") == dk) {
+                        existing.echoes.push(echo);
+                    }
+                }
+                existing.until_ms = now_ms + PENDING_MARK_MS;
+            } else {
+                if self.pending_echoes.len() >= PENDING_META_LIMIT {
+                    if let Some(oldest) = self
+                        .pending_echoes
+                        .iter()
+                        .min_by_key(|(_, p)| p.until_ms)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.pending_echoes.remove(&oldest);
+                    }
+                }
+                self.pending_echoes.insert(
+                    raw_key.to_string(),
+                    PendingPeerEcho {
+                        key,
+                        echoes,
+                        until_ms: now_ms + PENDING_MARK_MS,
+                    },
+                );
+            }
+            return;
+        };
+        self.pending_echoes.remove(raw_key);
+        self.apply_peer_echoes_to(&conv, idx, &echoes, out);
+    }
+
+    fn apply_peer_echoes_to(
+        &mut self,
+        conversation: &str,
+        index: usize,
+        echoes: &[PeerEcho],
+        out: &mut Vec<SessionEffect>,
+    ) {
+        let resolved: Vec<(&PeerEcho, Option<String>)> = echoes
+            .iter()
+            .map(|e| (e, self.resolve_echo_by_name(&e.path)))
+            .collect();
+        let mut cancel_silence: Option<String> = None;
+        let mut cancel_retry: Option<String> = None;
+        let mut cancel_share: Option<String> = None;
+        if let Some(list) = self.messages.get_mut(conversation) {
+            if let Some(msg) = list.get_mut(index) {
+                let mut changed = false;
+                for (echo, by_name) in resolved {
+                    let dedup_key = echo.path.join(",");
+                    if msg.echoes.iter().any(|e| e.path.join(",") == dedup_key) {
+                        continue;
+                    }
+                    msg.echoes.push(MessageEchoRecord {
+                        snr: echo.snr,
+                        hops: echo.path.len(),
+                        path_hex: echo.path.join(""),
+                        path: echo.path.clone(),
+                        by_name,
+                    });
+                    changed = true;
+                }
+                if msg.direction == MessageDirection::Out
+                    && msg.echoes.iter().any(|e| !e.path.is_empty())
+                {
+                    cancel_silence = Some(msg.id.clone());
+                    if msg.status == MessageStatus::Unheard
+                        || (msg.status == MessageStatus::Sending
+                            && self.radio_queued_text.contains_key(&msg.id))
+                    {
+                        msg.status = MessageStatus::Sent;
+                        changed = true;
+                    }
+                    if msg.next_retry_at.is_some() {
+                        msg.next_retry_at = None;
+                        cancel_retry = Some(msg.id.clone());
+                        changed = true;
+                    }
+                }
+                // Avoid sending a redundant echo frame right back if the peer already has everything we do.
+                if self.echo_share_timers.contains_key(&msg.id)
+                    && msg
+                        .echoes
+                        .iter()
+                        .all(|mine| echoes.iter().any(|theirs| theirs.path == mine.path))
+                {
+                    cancel_share = Some(msg.id.clone());
+                }
+                if changed {
+                    out.push(SessionEffect::MessageUpdated {
+                        message: msg.clone(),
+                    });
+                    out.push(SessionEffect::StateChanged);
+                }
+            }
+        }
+        if let Some(id) = cancel_silence {
+            if let Some(tid) = self.msg_silence_timers.remove(&id) {
+                self.cancel_timer_id(tid, out);
+            }
+        }
+        if let Some(id) = cancel_retry {
+            if let Some(tid) = self.msg_retry_timers.remove(&id) {
+                self.cancel_timer_id(tid, out);
+            }
+        }
+        if let Some(id) = cancel_share {
+            if let Some(tid) = self.echo_share_timers.remove(&id) {
+                self.cancel_timer_id(tid, out);
+            }
+        }
+    }
+
+    fn take_peer_delivery(
+        &mut self,
+        raw_key: &str,
+        key: PeerDeliveryKey,
+        delivery: PeerDelivery,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        let Some((conv, idx)) =
+            self.find_matching_message(&key.conversation, true, key.timestamp, key.hash)
+        else {
+            self.pending_deliveries.retain(|_, p| p.until_ms >= now_ms);
+            if self.pending_deliveries.len() >= PENDING_META_LIMIT
+                && !self.pending_deliveries.contains_key(raw_key)
+            {
+                if let Some(oldest) = self
+                    .pending_deliveries
+                    .iter()
+                    .min_by_key(|(_, p)| p.until_ms)
+                    .map(|(k, _)| k.clone())
+                {
+                    self.pending_deliveries.remove(&oldest);
+                }
+            }
+            self.pending_deliveries.insert(
+                raw_key.to_string(),
+                PendingPeerDelivery {
+                    key,
+                    delivery,
+                    until_ms: now_ms + PENDING_MARK_MS,
+                },
+            );
+            return;
+        };
+        self.pending_deliveries.remove(raw_key);
+        self.apply_peer_delivery_to(&conv, idx, &delivery, now_ms, out);
+    }
+
+    fn apply_peer_delivery_to(
+        &mut self,
+        conversation: &str,
+        index: usize,
+        delivery: &PeerDelivery,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        let mut cancel_id: Option<String> = None;
+        let mut delivered_ts: Option<u32> = None;
+        if let Some(list) = self.messages.get_mut(conversation) {
+            if let Some(msg) = list.get_mut(index) {
+                if msg.direction != MessageDirection::Out {
+                    return;
+                }
+                let mut changed = false;
+                if delivery.delivered {
+                    if msg.status != MessageStatus::Delivered {
+                        msg.status = MessageStatus::Delivered;
+                        msg.next_retry_at = None;
+                        msg.error = None;
+                        cancel_id = Some(msg.id.clone());
+                        changed = true;
+                    }
+                    if msg.round_trip_ms.is_none() && delivery.round_trip_ms.is_some() {
+                        msg.round_trip_ms = delivery.round_trip_ms;
+                        changed = true;
+                    }
+                    delivered_ts = Some(msg.timestamp);
+                }
+                if delivery.flood && !msg.flood {
+                    msg.flood = true;
+                    changed = true;
+                }
+                if msg.route_hex.is_none() {
+                    if let Some(ref route) = delivery.route {
+                        msg.route_hex = Some(route.join(" "));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    out.push(SessionEffect::MessageUpdated {
+                        message: msg.clone(),
+                    });
+                    out.push(SessionEffect::StateChanged);
+                }
+            }
+        }
+        if let Some(id) = cancel_id {
+            if let Some(tid) = self.msg_ack_timers.remove(&id) {
+                self.cancel_timer_id(tid, out);
+            }
+            if let Some(tid) = self.msg_retry_timers.remove(&id) {
+                self.cancel_timer_id(tid, out);
+            }
+        }
+        if let (Some(ts), Some(key)) = (delivered_ts, conversation.strip_prefix("c:")) {
+            let heard_at = if now_ms > 0 {
+                (i64::from(ts) * 1000).min(now_ms)
+            } else {
+                i64::from(ts) * 1000
+            };
+            if self.note_heard_from(key, heard_at) {
+                out.push(SessionEffect::MetaChanged);
+            }
+        }
+    }
+
+    fn adopt_pending_peer_meta(
+        &mut self,
+        conversation: &str,
+        message_id: &str,
+        now_ms: i64,
+        out: &mut Vec<SessionEffect>,
+    ) {
+        if self.pending_echoes.is_empty() && self.pending_deliveries.is_empty() {
+            return;
+        }
+        self.pending_echoes.retain(|_, p| p.until_ms >= now_ms);
+        self.pending_deliveries.retain(|_, p| p.until_ms >= now_ms);
+        let Some((idx, outgoing, timestamp, past_stamps, hash)) = self
+            .messages
+            .get(conversation)
+            .and_then(|list| {
+                list.iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, m)| m.id == message_id)
+            })
+            .map(|(i, m)| {
+                (
+                    i,
+                    m.direction == MessageDirection::Out,
+                    m.timestamp,
+                    m.past_stamps.clone(),
+                    text_hash(&m.text),
+                )
+            })
+        else {
+            return;
+        };
+        let matching_echo_keys: Vec<String> = self
+            .pending_echoes
+            .iter()
+            .filter(|(_, p)| {
+                p.key.outgoing == outgoing
+                    && p.key.hash == hash
+                    && conv_matches_short(conversation, &p.key.conversation)
+                    && (timestamp.abs_diff(p.key.timestamp) <= 2
+                        || past_stamps.contains(&p.key.timestamp))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in matching_echo_keys {
+            if let Some(pending) = self.pending_echoes.remove(&k) {
+                self.apply_peer_echoes_to(conversation, idx, &pending.echoes, out);
+            }
+        }
+        if outgoing {
+            let matching_delivery_keys: Vec<String> = self
+                .pending_deliveries
+                .iter()
+                .filter(|(_, p)| {
+                    p.key.hash == hash
+                        && conv_matches_short(conversation, &p.key.conversation)
+                        && (timestamp.abs_diff(p.key.timestamp) <= 2
+                            || past_stamps.contains(&p.key.timestamp))
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in matching_delivery_keys {
+                if let Some(pending) = self.pending_deliveries.remove(&k) {
+                    self.apply_peer_delivery_to(conversation, idx, &pending.delivery, now_ms, out);
+                }
+            }
+        }
     }
 
     fn take_read_mark(
@@ -14502,14 +15051,15 @@ impl MeshSession {
                     }
                     let tid = self.alloc_timer(
                         TimerTarget::MessageAck {
-                            conversation: conv,
+                            conversation: conv.clone(),
                             message_id: msg_id.clone(),
                         },
                         wait_ms,
                         out,
                     );
-                    self.msg_ack_timers.insert(msg_id, tid);
+                    self.msg_ack_timers.insert(msg_id.clone(), tid);
                 }
+                self.adopt_pending_peer_meta(&conv, &msg_id, now_ms, out);
             }
             false
         } else {
@@ -14561,14 +15111,15 @@ impl MeshSession {
                     }
                     let tid = self.alloc_timer(
                         TimerTarget::ChannelSilence {
-                            conversation: conv,
+                            conversation: conv.clone(),
                             message_id: msg_id.clone(),
                         },
                         SILENCE_MS,
                         out,
                     );
-                    self.msg_silence_timers.insert(msg_id, tid);
+                    self.msg_silence_timers.insert(msg_id.clone(), tid);
                 }
+                self.adopt_pending_peer_meta(&conv, &msg_id, now_ms, out);
             }
             false
         }
@@ -14585,7 +15136,7 @@ impl MeshSession {
         now_ms: i64,
         out: &mut Vec<SessionEffect>,
     ) -> Option<(String, bool)> {
-        if let Some(list) = self.messages.get_mut(conversation) {
+        let existing = if let Some(list) = self.messages.get_mut(conversation) {
             let existing_idx = list
                 .iter()
                 .position(|m| {
@@ -14604,13 +15155,14 @@ impl MeshSession {
                             && m.status != MessageStatus::Sending
                     })
                 });
-            if let Some(idx) = existing_idx {
+            existing_idx.map(|idx| {
                 let msg = &mut list[idx];
                 let old_ts = msg.timestamp;
                 let again = old_ts != timestamp || attempt > msg.attempt;
                 if old_ts != timestamp && !msg.past_stamps.contains(&old_ts) {
                     msg.past_stamps.push(old_ts);
                 }
+                let msg_id = msg.id.clone();
                 if late {
                     if again {
                         msg.timestamp = timestamp;
@@ -14626,7 +15178,7 @@ impl MeshSession {
                             message: msg.clone(),
                         });
                     }
-                    return None;
+                    return (msg_id, None);
                 }
                 msg.timestamp = timestamp;
                 msg.attempt = msg.attempt.max(attempt);
@@ -14637,12 +15189,19 @@ impl MeshSession {
                     let now_sec = (now_ms / 1000).max(0);
                     msg.sent_at = now_sec.max(i64::from(timestamp));
                 }
-                let msg_id = msg.id.clone();
                 out.push(SessionEffect::MessageUpdated {
                     message: msg.clone(),
                 });
-                return Some((msg_id, old_ts != timestamp));
+                (msg_id, Some(old_ts != timestamp))
+            })
+        } else {
+            None
+        };
+        if let Some((msg_id, live_fresh)) = existing {
+            if live_fresh.is_none() {
+                self.adopt_pending_peer_meta(conversation, &msg_id, now_ms, out);
             }
+            return live_fresh.map(|fresh| (msg_id, fresh));
         }
         let id = self.alloc_msg_id(now_ms);
         let sender_name = self.self_info.as_ref().map(|s| s.name.clone());
@@ -14684,11 +15243,32 @@ impl MeshSession {
             .push(record.clone());
         out.push(SessionEffect::MessageAdded { message: record });
         if late {
+            self.adopt_pending_peer_meta(conversation, &id, now_ms, out);
             None
         } else {
             Some((id, true))
         }
     }
+}
+
+fn conv_matches_short(conversation: &str, short: &str) -> bool {
+    if short.starts_with("ch:") {
+        return conversation == short;
+    }
+    let Some(prefix) = short.strip_prefix("c:").or_else(|| short.strip_prefix("p:")) else {
+        return conversation == short;
+    };
+    if prefix.is_empty() {
+        return false;
+    }
+    let low_prefix = prefix.to_ascii_lowercase();
+    if let Some(full) = conversation.strip_prefix("c:") {
+        return full.to_ascii_lowercase().starts_with(&low_prefix);
+    }
+    if let Some(p) = conversation.strip_prefix("p:") {
+        return p.to_ascii_lowercase() == low_prefix;
+    }
+    false
 }
 
 fn incoming_message_fingerprint(conversation: &str, msg: &MessageRecord) -> Option<(u32, u64)> {

@@ -4319,7 +4319,7 @@ fn radio_settings_wifi_cli_sensors_archive_shared_resync_and_frame_recording() {
 
 #[test]
 fn peer_hello_keep_saved_read_marks_and_settings_roundtrip() {
-    use meshcore_protocol::codes::{KEEP_MIRRORS, PEER, PEER_ENTRY, PEER_HELLO, PEER_KEEP, PEER_SAVED};
+    use meshcore_protocol::codes::{KEEP_META, KEEP_MIRRORS, PEER, PEER_ENTRY, PEER_HELLO, PEER_KEEP, PEER_SAVED};
     use meshcore_protocol::peer::{
         peer_entry, read_mark_of, read_mark_value, text_hash, PeerSide, ReadMark,
     };
@@ -4329,7 +4329,7 @@ fn peer_hello_keep_saved_read_marks_and_settings_roundtrip() {
     complete_handshake_v18(&mut session, now);
     assert_eq!(session.peer_side(), None);
 
-    // 1. PEER_HELLO (v2, Phone) enables keeping, emits PEER_KEEP(KEEP_MIRRORS), and fires PeerReady.
+    // 1. PEER_HELLO (v2, Phone) enables keeping, emits PEER_KEEP(KEEP_MIRRORS | KEEP_META), and fires PeerReady.
     let eff = session.on_frame(&[PEER, PEER_HELLO, 2, 0], now + 10);
     assert_eq!(session.peer_side(), Some(PeerSide::Phone));
     assert_eq!(session.meta_snapshot().peer, Some(PeerSide::Phone));
@@ -4338,7 +4338,7 @@ fn peer_hello_keep_saved_read_marks_and_settings_roundtrip() {
     assert!(
         keep_frames
             .iter()
-            .any(|(_, b)| b.as_slice() == [PEER, PEER_KEEP, KEEP_MIRRORS]),
+            .any(|(_, b)| b.as_slice() == [PEER, PEER_KEEP, KEEP_MIRRORS | KEEP_META]),
         "expected PEER_KEEP frame, got {keep_frames:?}"
     );
     ack_writes(&mut session, &eff, now + 10);
@@ -4510,10 +4510,11 @@ fn peer_mirror_applies_desktop_dm_channel_reactions_and_peer_data() {
     assert_eq!(alice_msgs[0].text, "Sent from Desktop");
     assert_eq!(alice_msgs[0].status, MessageStatus::Sent);
 
-    // PUSH_SEND_CONFIRMED for the mirrored ack_tag marks it Delivered on Phone too!
+    // PUSH_SEND_CONFIRMED for the mirrored ack_tag marks it Delivered on Phone too (and shares `d:`).
     let mut confirm = ByteWriter::new();
     confirm.u8(PUSH_SEND_CONFIRMED).u32(0x1234_5678).u32(315);
-    session.on_frame(&confirm.into_bytes(), now + 1_315);
+    let confirm_eff = session.on_frame(&confirm.into_bytes(), now + 1_315);
+    ack_writes(&mut session, &confirm_eff, now + 1_315);
     assert_eq!(
         session.snapshot().messages[&alice_conv][0].status,
         MessageStatus::Delivered
@@ -6442,4 +6443,273 @@ fn companion_remote_cli_uses_cli_command_and_handles_refused_command() {
         refused_eff.iter().any(|e| matches!(e, SessionEffect::Log { line } if line.contains("not run"))),
         "refused CLI command should be logged"
     );
+}
+
+#[test]
+fn peer_syncs_channel_echoes_and_dm_delivery_across_offline_mirror() {
+    use meshcore_protocol::codes::{
+        CMD_SEND_CHANNEL_TXT_MSG, CMD_SEND_TXT_MSG, PEER, PEER_ENTRY, PEER_HELLO, PEER_SAVED,
+        PUSH_LOG_RX_DATA, PUSH_MIRROR, PUSH_SEND_CONFIRMED, RESP_NO_MORE_MESSAGES, RESP_OK,
+        RESP_SENT, TXT_TYPE_PLAIN,
+    };
+    use meshcore_protocol::group::group_text_payload;
+    use meshcore_protocol::packet::{PAYLOAD_TYPE_GROUP_TEXT, ROUTE_TYPE_FLOOD};
+    use meshcore_protocol::peer::{
+        delivery_entry_key, delivery_entry_value, delivery_of, echo_entry_key, echo_entry_value,
+        echoes_of, parse_delivery_key, parse_echo_key, peer_entry, text_hash, PeerDelivery,
+        PeerEcho,
+    };
+
+    let now = 1_730_005_000_000i64;
+    let rep_key = [0x42u8; 32];
+    let bob_key = [0x11u8; 32];
+    let bob_hex = "11".repeat(32);
+
+    // --- Sender (Phone) side ---
+    let mut phone = MeshSession::new("Ommesh Phone");
+    complete_handshake_v18(&mut phone, now);
+    phone.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Hill-42", &rep_key, ADV_TYPE_REPEATER),
+        now + 10,
+    );
+    phone.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Bob", &bob_key, ADV_TYPE_CHAT),
+        now + 15,
+    );
+    let eff = phone.on_frame(&[PEER, PEER_HELLO, 3, 0], now + 20);
+    ack_writes(&mut phone, &eff, now + 20);
+
+    // 1. Phone sends channel text and hears 2 repeater echoes -> debounces into ONE e: PEER_ENTRY.
+    let eff = phone.send_channel(0, "Hello from phone", now + 1_000);
+    ack_writes(&mut phone, &eff, now + 1_000);
+    phone.on_frame(&[RESP_OK], now + 1_010);
+    let msg = phone.messages_map()["ch:0"].last().unwrap().clone();
+    let ch0 = phone
+        .meta_snapshot()
+        .channels
+        .into_iter()
+        .find(|c| c.index == 0)
+        .unwrap();
+    let secret = meshcore_protocol::bytes::from_hex(&ch0.secret).unwrap();
+    let payload = group_text_payload(
+        secret.as_slice().try_into().unwrap(),
+        msg.timestamp,
+        &phone.meta_snapshot().self_info.as_ref().unwrap().name,
+        "Hello from phone",
+    );
+    let mut raw1 = vec![(PAYLOAD_TYPE_GROUP_TEXT << 2) | ROUTE_TYPE_FLOOD, 1, 0x42];
+    raw1.extend_from_slice(&payload);
+    let mut rx1 = ByteWriter::new();
+    rx1.u8(PUSH_LOG_RX_DATA).i8(32).i8(-80).bytes(&raw1); // +8.0 dB via 42
+    let eff1 = phone.on_frame(&rx1.into_bytes(), now + 1_200);
+    let share_tid1 = eff1
+        .iter()
+        .find_map(|e| match e {
+            SessionEffect::SetTimer { timer_id, millis } if *millis == 1500 => Some(*timer_id),
+            _ => None,
+        })
+        .expect("echo share debounce timer armed");
+
+    let mut raw2 = vec![(PAYLOAD_TYPE_GROUP_TEXT << 2) | ROUTE_TYPE_FLOOD, 2, 0x42, 0x99];
+    raw2.extend_from_slice(&payload);
+    let mut rx2 = ByteWriter::new();
+    rx2.u8(PUSH_LOG_RX_DATA).i8(12).i8(-92).bytes(&raw2); // +3.0 dB via 42 -> 99
+    let eff2 = phone.on_frame(&rx2.into_bytes(), now + 1_400);
+    let share_tid2 = eff2
+        .iter()
+        .find_map(|e| match e {
+            SessionEffect::SetTimer { timer_id, millis } if *millis == 1500 => Some(*timer_id),
+            _ => None,
+        })
+        .expect("echo share debounce timer re-armed");
+    assert_ne!(share_tid1, share_tid2);
+
+    let fired = phone.on_timeout(share_tid2, now + 2_900);
+    let echo_frame = sent_frames(&fired)
+        .into_iter()
+        .map(|(_, b)| b)
+        .find(|b| b.len() > 3 && b[0] == PEER && b[1] == PEER_ENTRY)
+        .expect("phone emits e: PEER_ENTRY after debounce");
+    let klen = echo_frame[2] as usize;
+    let key_str = std::str::from_utf8(&echo_frame[3..3 + klen]).unwrap();
+    let parsed_k = parse_echo_key(key_str).expect("valid e: key");
+    assert!(parsed_k.outgoing);
+    assert_eq!(parsed_k.conversation, "ch:0");
+    assert_eq!(parsed_k.timestamp, msg.timestamp);
+    assert_eq!(parsed_k.hash, text_hash("Hello from phone"));
+    let decoded_echoes = echoes_of(&echo_frame[3 + klen..]).expect("valid echoes value");
+    assert_eq!(decoded_echoes.len(), 2);
+    assert_eq!(decoded_echoes[0].path, vec!["42"]);
+    assert_eq!(decoded_echoes[1].path, vec!["42", "99"]);
+    ack_writes(&mut phone, &fired, now + 2_900);
+
+    // 2. Phone sends DM and gets PUSH_SEND_CONFIRMED -> emits d: PEER_ENTRY.
+    let eff = phone.send_direct(&bob_hex, "Private ping", now + 4_000);
+    ack_writes(&mut phone, &eff, now + 4_000);
+    let mut sent_resp = ByteWriter::new();
+    sent_resp.u8(RESP_SENT).u8(1).u32(0xdead_beef).u32(3_000);
+    phone.on_frame(&sent_resp.into_bytes(), now + 4_010);
+    let dm_msg = phone.messages_map()[&contact_conversation(&bob_hex)]
+        .last()
+        .unwrap()
+        .clone();
+    let mut ack_push = ByteWriter::new();
+    ack_push.u8(PUSH_SEND_CONFIRMED).u32(0xdead_beef).u32(1_250);
+    let ack_eff = phone.on_frame(&ack_push.into_bytes(), now + 5_260);
+    let delivery_frame = sent_frames(&ack_eff)
+        .into_iter()
+        .map(|(_, b)| b)
+        .find(|b| b.len() > 3 && b[0] == PEER && b[1] == PEER_ENTRY)
+        .expect("phone emits d: PEER_ENTRY on SendConfirmed");
+    let dklen = delivery_frame[2] as usize;
+    let dkey_str = std::str::from_utf8(&delivery_frame[3..3 + dklen]).unwrap();
+    let parsed_dk = parse_delivery_key(dkey_str).expect("valid d: key");
+    assert_eq!(parsed_dk.timestamp, dm_msg.timestamp);
+    assert_eq!(parsed_dk.hash, text_hash("Private ping"));
+    let parsed_dv = delivery_of(&delivery_frame[3 + dklen..]).expect("valid delivery value");
+    assert!(parsed_dv.delivered);
+    assert!(parsed_dv.flood);
+    assert_eq!(parsed_dv.round_trip_ms, Some(1_250));
+
+    // --- Receiver (Desktop/Peer) side: offline catch-up sync ---
+    let mut peer = MeshSession::new("Ommesh Peer");
+    complete_handshake_v18(&mut peer, now + 60_000);
+    peer.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Hill-42", &rep_key, ADV_TYPE_REPEATER),
+        now + 60_010,
+    );
+    peer.on_frame(
+        &build_contact_frame(PUSH_NEW_ADVERT, "Bob", &bob_key, ADV_TYPE_CHAT),
+        now + 60_015,
+    );
+    let eff = peer.on_frame(&[PEER, PEER_HELLO, 3, 1], now + 60_020);
+    ack_writes(&mut peer, &eff, now + 60_020);
+
+    // Trigger sync (so mirrors arrive as `late = true` during inbox drain).
+    let eff = peer.on_frame(&[PUSH_MSG_WAITING], now + 60_030);
+    ack_writes(&mut peer, &eff, now + 60_030);
+
+    // Outgoing channel mirror arrives first (late), followed by phone's e: frame.
+    let mut ch_cmd = ByteWriter::new();
+    ch_cmd
+        .u8(CMD_SEND_CHANNEL_TXT_MSG)
+        .u8(TXT_TYPE_PLAIN)
+        .u8(0)
+        .u32(msg.timestamp)
+        .string("Hello from phone");
+    let ch_cmd_bytes = ch_cmd.into_bytes();
+    let mut ch_mirror = vec![PUSH_MIRROR, ch_cmd_bytes.len() as u8];
+    ch_mirror.extend_from_slice(&ch_cmd_bytes);
+    ch_mirror.push(RESP_OK);
+    peer.on_frame(&ch_mirror, now + 60_040);
+    let echo_rx_eff = peer.on_frame(&echo_frame, now + 60_050);
+    // Must NOT arm an EchoShare timer back to sender (no ping-pong loop!).
+    assert!(
+        !echo_rx_eff
+            .iter()
+            .any(|e| matches!(e, SessionEffect::SetTimer { millis: 1500, .. })),
+        "peer-synced echoes must not schedule another echo share"
+    );
+
+    // Outgoing DM d: arrives BEFORE its mirror (out-of-order test -> pending_deliveries).
+    peer.on_frame(&delivery_frame, now + 60_055);
+    let mut dm_cmd = ByteWriter::new();
+    dm_cmd
+        .u8(CMD_SEND_TXT_MSG)
+        .u8(TXT_TYPE_PLAIN)
+        .u8(0)
+        .u32(dm_msg.timestamp)
+        .bytes(&bob_key[..6])
+        .string("Private ping");
+    let dm_cmd_bytes = dm_cmd.into_bytes();
+    let mut dm_mirror = vec![PUSH_MIRROR, dm_cmd_bytes.len() as u8];
+    dm_mirror.extend_from_slice(&dm_cmd_bytes);
+    dm_mirror.push(RESP_SENT);
+    dm_mirror.push(1);
+    dm_mirror.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+    dm_mirror.extend_from_slice(&3_000u32.to_le_bytes());
+    peer.on_frame(&dm_mirror, now + 60_060);
+
+    // Out-of-order incoming channel echo arrives BEFORE the incoming message itself.
+    let in_ts = ((now + 10_000) / 1000) as u32;
+    let in_key = echo_entry_key(false, "ch:0", in_ts, text_hash("From Alice"));
+    let in_val = echo_entry_value(
+        &[PeerEcho {
+            path: vec!["42".into()],
+            snr: 5.5,
+        }],
+        120,
+    );
+    peer.on_frame(&peer_entry(&in_key, &in_val).unwrap(), now + 60_065);
+    let mut in_msg = ByteWriter::new();
+    in_msg
+        .u8(RESP_CHANNEL_MSG_RECV_V3)
+        .i8(22)
+        .u16(0)
+        .u8(0)
+        .u8(1)
+        .u8(TXT_TYPE_PLAIN)
+        .u32(in_ts)
+        .string("Alice: From Alice");
+    let eff = peer.on_frame(&in_msg.into_bytes(), now + 60_070);
+    ack_writes(&mut peer, &eff, now + 60_070);
+    peer.on_frame(&[RESP_NO_MORE_MESSAGES], now + 60_080);
+
+    // Verify all 3 synced messages on the peer!
+    let ch_rows = &peer.messages_map()["ch:0"];
+    let synced_out = ch_rows
+        .iter()
+        .find(|m| m.text == "Hello from phone")
+        .expect("synced outgoing channel message");
+    assert_eq!(synced_out.echoes.len(), 2);
+    assert_eq!(synced_out.echoes[0].path, vec!["42"]);
+    assert_eq!(synced_out.echoes[0].by_name.as_deref(), Some("Hill-42"));
+    assert!((synced_out.echoes[0].snr - 8.0).abs() < 0.01);
+    assert_eq!(synced_out.echoes[1].path, vec!["42", "99"]);
+
+    let synced_in = ch_rows
+        .iter()
+        .find(|m| m.text == "From Alice")
+        .expect("synced incoming channel message");
+    assert_eq!(synced_in.echoes.len(), 1);
+    assert_eq!(synced_in.echoes[0].path, vec!["42"]);
+    assert_eq!(synced_in.echoes[0].by_name.as_deref(), Some("Hill-42"));
+
+    let dm_rows = &peer.messages_map()[&contact_conversation(&bob_hex)];
+    let synced_dm = dm_rows
+        .iter()
+        .find(|m| m.text == "Private ping")
+        .expect("synced outgoing DM");
+    assert_eq!(synced_dm.status, MessageStatus::Delivered);
+    assert_eq!(synced_dm.round_trip_ms, Some(1_250));
+    assert!(synced_dm.flood);
+
+    // Also verify a d: update with a learned route fills route_hex.
+    let route_d = PeerDelivery {
+        delivered: true,
+        flood: true,
+        round_trip_ms: Some(1_250),
+        route: Some(vec!["42".into(), "99".into()]),
+    };
+    let dkey = delivery_entry_key(&contact_conversation(&bob_hex), dm_msg.timestamp, text_hash("Private ping"));
+    peer.on_frame(
+        &peer_entry(&dkey, &delivery_entry_value(&route_d)).unwrap(),
+        now + 60_090,
+    );
+    let synced_dm_after = peer.messages_map()[&contact_conversation(&bob_hex)]
+        .iter()
+        .find(|m| m.text == "Private ping")
+        .unwrap();
+    assert_eq!(synced_dm_after.route_hex.as_deref(), Some("42 99"));
+
+    // ack_peer_saved reports 1 message, 2 mirrors, 4 meta entries in 14-byte PEER_SAVED.
+    let saved_eff = peer.ack_peer_saved(now + 60_100);
+    let saved = sent_frames(&saved_eff)
+        .into_iter()
+        .map(|(_, b)| b)
+        .find(|b| b.len() == 14 && b[0] == PEER && b[1] == PEER_SAVED)
+        .expect("14-byte PEER_SAVED with meta count");
+    assert_eq!(u32::from_le_bytes(saved[2..6].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(saved[6..10].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(saved[10..14].try_into().unwrap()), 4);
 }

@@ -34,7 +34,7 @@ use std::collections::VecDeque;
 use meshcore_protocol::mcrs::{SUB_TX_QUEUE, SUB_TX_QUEUE_SEND, TX_QUEUE_SENT, TX_QUEUE_WAITING};
 
 use crate::codes::*;
-use crate::frames::entry_key;
+use crate::frames::{entry_key, is_meta_entry};
 use crate::{Client, Effect, Timer};
 
 /// Messages kept per client at most; the oldest go first. A page asleep for a day in a busy
@@ -104,6 +104,40 @@ const QUEUED_MIRROR_LIMIT: usize = 40;
 /// Maximum automatic retries for a timed-out queue drain triggered by a push signal (#158).
 const MAX_DRAIN_RETRIES: u8 = 3;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandedKind {
+    Message,
+    Mirror,
+    Meta,
+}
+
+fn handed_kind(frame: &[u8]) -> HandedKind {
+    if frame.first() == Some(&PUSH_MIRROR) {
+        HandedKind::Mirror
+    } else if is_meta_entry(frame) {
+        HandedKind::Meta
+    } else {
+        HandedKind::Message
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboxBucket {
+    Message,
+    Entry,
+    Meta,
+}
+
+fn inbox_bucket(frame: &[u8]) -> InboxBucket {
+    if is_meta_entry(frame) {
+        InboxBucket::Meta
+    } else if entry_key(frame).is_some() {
+        InboxBucket::Entry
+    } else {
+        InboxBucket::Message
+    }
+}
+
 pub(crate) struct Mux {
     attached: [bool; Client::COUNT],
     queue: VecDeque<Command>,
@@ -129,12 +163,16 @@ pub(crate) struct Mux {
     keeping: [bool; Client::COUNT],
     /// Whether it counts the mirrors it is told as well ([`KEEP_MIRRORS`]).
     keeping_mirrors: [bool; Client::COUNT],
-    /// The messages and mirrors each client took and has not yet said it saved, oldest first.
+    /// Whether it counts per-message `e:`/`d:` meta entries as well ([`KEEP_META`]).
+    keeping_meta: [bool; Client::COUNT],
+    /// The messages, mirrors, and meta entries each client took and has not yet said it saved, oldest first.
     handed: [VecDeque<Vec<u8>>; Client::COUNT],
     /// How many messages each client has said it saved, or that went unsaved, since it said it keeps.
     saved: [u32; Client::COUNT],
     /// The same for mirrors.
     saved_mirrors: [u32; Client::COUNT],
+    /// The same for per-message `e:`/`d:` meta entries.
+    saved_meta: [u32; Client::COUNT],
     out: Vec<Effect>,
     events: Vec<Event>,
 }
@@ -167,9 +205,11 @@ impl Mux {
             peer_inboxes: Default::default(),
             keeping: [false; Client::COUNT],
             keeping_mirrors: [false; Client::COUNT],
+            keeping_meta: [false; Client::COUNT],
             handed: Default::default(),
             saved: [0; Client::COUNT],
             saved_mirrors: [0; Client::COUNT],
+            saved_meta: [0; Client::COUNT],
             out: Vec::new(),
             events: Vec::new(),
         }
@@ -233,7 +273,7 @@ impl Mux {
 
     pub fn attach(&mut self, client: Client) {
         self.attached[client.index()] = true;
-        self.hand_back(client, false, false);
+        self.hand_back(client, false, false, false);
         // Messages kept while it was away.
         if !self.inbox(client).is_empty() {
             self.tell(client, vec![PUSH_MSG_WAITING]);
@@ -247,7 +287,7 @@ impl Mux {
     pub fn detach(&mut self, client: Client) {
         self.attached[client.index()] = false;
         self.queued_mirrors.retain(|m| m.sender != client);
-        self.hand_back(client, false, false);
+        self.hand_back(client, false, false, false);
         let (dropped, kept): (VecDeque<Command>, VecDeque<Command>) =
             std::mem::take(&mut self.queue)
                 .into_iter()
@@ -269,16 +309,21 @@ impl Mux {
             }
             match frame.get(1) {
                 Some(&PEER_KEEP) => {
-                    let mirrors = frame.get(2).is_some_and(|flags| flags & KEEP_MIRRORS != 0);
-                    self.hand_back(client, true, mirrors);
+                    let flags = frame.get(2).copied().unwrap_or(0);
+                    let mirrors = flags & KEEP_MIRRORS != 0;
+                    let meta = flags & KEEP_META != 0;
+                    self.hand_back(client, true, mirrors, meta);
                 }
                 Some(&PEER_SAVED) if frame.len() >= 6 => {
                     let n = u32::from_le_bytes([frame[2], frame[3], frame[4], frame[5]]);
-                    // An app that does not count mirrors says nothing of them.
+                    // An app that does not count mirrors or meta entries says nothing of them.
                     let m = frame
                         .get(6..10)
                         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                    self.mark_saved(client, n, m);
+                    let k = frame
+                        .get(10..14)
+                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    self.mark_saved(client, n, m, k);
                 }
                 _ => self.pass(client, frame),
             }
@@ -347,7 +392,9 @@ impl Mux {
             let frame = self.inboxes[client.index()].remove(0);
             changed = true;
             if is_push(frame[0]) {
-                if frame[0] == PUSH_MIRROR && self.keeping_mirrors[client.index()] {
+                if (frame[0] == PUSH_MIRROR && self.keeping_mirrors[client.index()])
+                    || (is_meta_entry(&frame) && self.keeping_meta[client.index()])
+                {
                     self.keep_handed(client, frame.clone());
                 }
                 pushes.push(frame);
@@ -369,35 +416,43 @@ impl Mux {
         self.tell(client, answer);
     }
 
-    /// A message or a mirror handed to a client that tells when it saved it: kept until it
-    /// does, up to the inbox's limit, past which the oldest counts as gone.
+    /// A message, mirror, or per-message meta entry handed to a client that tells when it saved
+    /// it: kept until it does, up to the inbox's limit per kind, past which the oldest counts as gone.
     fn keep_handed(&mut self, client: Client, frame: Vec<u8>) {
         let i = client.index();
+        let kind = handed_kind(&frame);
         self.handed[i].push_back(frame);
-        if self.handed[i].len() > INBOX_LIMIT {
-            if let Some(gone) = self.handed[i].pop_front() {
-                let count = if gone[0] == PUSH_MIRROR {
-                    &mut self.saved_mirrors[i]
-                } else {
-                    &mut self.saved[i]
+        let count = self.handed[i]
+            .iter()
+            .filter(|f| handed_kind(f) == kind)
+            .count();
+        if count > INBOX_LIMIT {
+            if let Some(pos) = self.handed[i].iter().position(|f| handed_kind(f) == kind) {
+                self.handed[i].remove(pos);
+                let saved = match kind {
+                    HandedKind::Mirror => &mut self.saved_mirrors[i],
+                    HandedKind::Meta => &mut self.saved_meta[i],
+                    HandedKind::Message => &mut self.saved[i],
                 };
-                *count = count.wrapping_add(1);
+                *saved = saved.wrapping_add(1);
             }
         }
     }
 
-    /// The client saved the first `n` messages it took since it said it keeps, and the first
-    /// `m` mirrors it was told. Each kind is counted apart, so they go each from its own front.
-    fn mark_saved(&mut self, client: Client, n: u32, m: Option<u32>) {
+    /// The client saved the first `n` messages it took since it said it keeps, the first
+    /// `m` mirrors it was told, and the first `k` per-message meta entries. Each kind is
+    /// counted apart, so they go each from its own front.
+    fn mark_saved(&mut self, client: Client, n: u32, m: Option<u32>, k: Option<u32>) {
         let i = client.index();
         let mut messages = n.saturating_sub(self.saved[i]);
         let mut mirrors = m.map_or(0, |m| m.saturating_sub(self.saved_mirrors[i]));
-        let (mut took_messages, mut took_mirrors) = (0, 0);
+        let mut metas = k.map_or(0, |k| k.saturating_sub(self.saved_meta[i]));
+        let (mut took_messages, mut took_mirrors, mut took_metas) = (0, 0, 0);
         self.handed[i].retain(|frame| {
-            let (left, took) = if frame[0] == PUSH_MIRROR {
-                (&mut mirrors, &mut took_mirrors)
-            } else {
-                (&mut messages, &mut took_messages)
+            let (left, took) = match handed_kind(frame) {
+                HandedKind::Mirror => (&mut mirrors, &mut took_mirrors),
+                HandedKind::Meta => (&mut metas, &mut took_metas),
+                HandedKind::Message => (&mut messages, &mut took_messages),
             };
             if *left == 0 {
                 return true;
@@ -408,35 +463,66 @@ impl Mux {
         });
         self.saved[i] += took_messages;
         self.saved_mirrors[i] += took_mirrors;
-        if took_messages + took_mirrors > 0 {
+        self.saved_meta[i] += took_metas;
+        if took_messages + took_mirrors + took_metas > 0 {
             self.events.push(Event::InboxesChanged);
         }
     }
 
     /// What a client took and did not say it saved goes back in front of its inbox, to be
-    /// taken again; the count starts afresh, with `keeping` for whether it is to tell again
-    /// and `mirrors` for whether it counts mirrors too.
-    fn hand_back(&mut self, client: Client, keeping: bool, mirrors: bool) {
+    /// taken again; the count starts afresh, with `keeping` for whether it is to tell again,
+    /// `mirrors` for whether it counts mirrors too, and `meta` for `e:`/`d:` peer entries.
+    fn hand_back(&mut self, client: Client, keeping: bool, mirrors: bool, meta: bool) {
         let i = client.index();
         self.keeping[i] = keeping;
         self.keeping_mirrors[i] = keeping && mirrors;
+        self.keeping_meta[i] = keeping && meta;
         self.saved[i] = 0;
         self.saved_mirrors[i] = 0;
+        self.saved_meta[i] = 0;
         if self.handed[i].is_empty() {
             return;
         }
         let handed: Vec<Vec<u8>> = self.handed[i].drain(..).collect();
         let inbox = std::mem::take(&mut self.inboxes[i]);
-        self.inboxes[i] = handed.into_iter().chain(inbox).collect();
-        // Over the limit, the oldest messages go, as `add` lets them.
-        let mut excess = self.inboxes[i]
+        let mut combined: Vec<Vec<u8>> = handed.into_iter().chain(inbox).collect();
+        // If a newer meta entry for the same message already follows, keep only the latest copy.
+        let mut keep = vec![true; combined.len()];
+        let mut seen_meta = std::collections::HashSet::new();
+        for idx in (0..combined.len()).rev() {
+            if is_meta_entry(&combined[idx]) {
+                if let Some(key) = entry_key(&combined[idx]) {
+                    if !seen_meta.insert(key.to_vec()) {
+                        keep[idx] = false;
+                    }
+                }
+            }
+        }
+        let mut idx = 0;
+        combined.retain(|_| {
+            let ok = keep[idx];
+            idx += 1;
+            ok
+        });
+        self.inboxes[i] = combined;
+        // Over the limit, the oldest messages and meta entries go, as `add` lets them.
+        let mut excess_msgs = self.inboxes[i]
             .iter()
             .filter(|f| !is_push(f[0]))
             .count()
             .saturating_sub(INBOX_LIMIT);
+        let mut excess_meta = self.inboxes[i]
+            .iter()
+            .filter(|f| is_meta_entry(f))
+            .count()
+            .saturating_sub(INBOX_LIMIT);
         self.inboxes[i].retain(|f| {
-            if excess > 0 && !is_push(f[0]) {
-                excess -= 1;
+            if excess_msgs > 0 && !is_push(f[0]) {
+                excess_msgs -= 1;
+                return false;
+            }
+            if excess_meta > 0 && is_meta_entry(f) {
+                excess_meta -= 1;
                 return false;
             }
             true
@@ -839,6 +925,10 @@ impl Mux {
             }
             if self.is_attached(client) {
                 self.tell(client, frame.clone());
+                if is_meta_entry(&frame) && self.keeping_meta[client.index()] {
+                    self.keep_handed(client, frame.clone());
+                    kept = true;
+                }
             } else {
                 self.add(frame.clone(), client);
                 kept = true;
@@ -850,32 +940,33 @@ impl Mux {
     }
 
     /// Into a client's inbox: an entry in place of the one with its key, after what came before
-    /// it; messages and mirrors up to their limit, and entries up to theirs.
+    /// it; messages/mirrors, per-message meta entries (`e:`/`d:`), and settings/read-mark entries
+    /// each up to their own limit so busy chats never crowd out settings or read marks.
     fn add(&mut self, frame: Vec<u8>, client: Client) {
         let inbox = &mut self.inboxes[client.index()];
-        let entry = match entry_key(&frame) {
-            Some(key) => {
-                inbox.retain(|kept| entry_key(kept) != Some(key));
-                true
-            }
-            None => false,
-        };
+        let bucket = inbox_bucket(&frame);
+        if let Some(key) = entry_key(&frame) {
+            inbox.retain(|kept| entry_key(kept) != Some(key));
+        }
         inbox.push(frame);
-        let limit = if entry { ENTRY_LIMIT } else { INBOX_LIMIT };
+        let limit = match bucket {
+            InboxBucket::Entry => ENTRY_LIMIT,
+            InboxBucket::Message | InboxBucket::Meta => INBOX_LIMIT,
+        };
         let excess = inbox
             .iter()
-            .filter(|kept| entry_key(kept).is_some() == entry)
+            .filter(|kept| inbox_bucket(kept) == bucket)
             .count()
             .saturating_sub(limit);
         let mut left = excess;
         inbox.retain(|kept| {
-            if left > 0 && entry_key(kept).is_some() == entry {
+            if left > 0 && inbox_bucket(kept) == bucket {
                 left -= 1;
                 return false;
             }
             true
         });
-        if entry && excess > 0 {
+        if bucket == InboxBucket::Entry && excess > 0 {
             self.out.push(Effect::Log {
                 line: format!(
                     "the {} app's inbox is full of entries: the oldest went",
@@ -2312,5 +2403,82 @@ mod tests {
         // PeerQueue finishes on radio empty reply.
         rig.radio_says(&empty_pd);
         assert!(!rig.mux.draining_peer);
+    }
+
+    #[test]
+    fn meta_entries_use_their_own_bucket_and_never_crowd_out_settings_or_messages() {
+        let mut rig = Rig::new();
+        rig.attach(Page).up().radio_says(NO_MORE).clear();
+        let setting = entry("s:theme", b"[1,\"nord\"]");
+        let mark = entry("r:ch:0", &[1, 2, 3, 4, 5, 6, 7, 8]);
+        rig.client_says(Page, &setting);
+        rig.client_says(Page, &mark);
+        rig.radio_says(MESSAGE);
+
+        for i in 0..(INBOX_LIMIT + 5) {
+            let key = format!("e:o:ch:0:{i:x}:1");
+            rig.client_says(Page, &entry(&key, &[1, 24, 1, 0x79]));
+        }
+
+        let inbox = rig.mux.inbox(Computer);
+        assert!(inbox.contains(&setting), "settings must survive echo flood");
+        assert!(inbox.contains(&mark), "read marks must survive echo flood");
+        assert!(inbox.contains(&MESSAGE.to_vec()), "messages must survive echo flood");
+        assert_eq!(
+            inbox.iter().filter(|f| is_meta_entry(f)).count(),
+            INBOX_LIMIT,
+            "meta bucket caps at INBOX_LIMIT"
+        );
+    }
+
+    #[test]
+    fn meta_entries_are_kept_until_saved_when_client_sets_keep_meta() {
+        let mut rig = Rig::new();
+        rig.attach(Page).up().radio_says(NO_MORE).clear();
+        let echo_v1 = entry("e:o:ch:0:65000001:abcd", &[1, 20, 1, 0x79]);
+        let echo_v2 = entry("e:o:ch:0:65000001:abcd", &[1, 20, 1, 0x79, 12, 1, 0x32]);
+        let delivery = entry("d:c:010203040506:65000002:ef01", &[1, 5, 100, 0, 0, 0]);
+        rig.client_says(Page, &echo_v1);
+        rig.client_says(Page, &echo_v2);
+        rig.client_says(Page, &delivery);
+        // Coalesced by key in offline inbox: echo_v2 replaced echo_v1.
+        assert_eq!(rig.mux.inbox(Computer), vec![echo_v2.clone(), delivery.clone()]);
+
+        // Computer connects, advertises KEEP_MIRRORS | KEEP_META, reads inbox, then drops before saving.
+        rig.attach(Computer).clear();
+        rig.client_says(Computer, &[PEER, PEER_KEEP, KEEP_MIRRORS | KEEP_META]);
+        rig.client_says(Computer, SYNC);
+        assert_eq!(
+            rig.computer,
+            vec![echo_v2.clone(), delivery.clone(), NO_MORE.to_vec()]
+        );
+        assert!(rig.mux.inbox(Computer).is_empty());
+
+        rig.mux.detach(Computer);
+        rig.run().clear();
+        assert_eq!(
+            rig.mux.inbox(Computer),
+            vec![echo_v2.clone(), delivery.clone()],
+            "unsaved meta entries return to the inbox on disconnect"
+        );
+
+        // Reconnect, read again, and acknowledge with 14-byte PEER_SAVED(0, 0, 2).
+        rig.attach(Computer).clear();
+        rig.client_says(Computer, &[PEER, PEER_KEEP, KEEP_MIRRORS | KEEP_META]);
+        rig.client_says(Computer, SYNC);
+        let saved_meta = [
+            &[PEER, PEER_SAVED][..],
+            &0u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
+            &2u32.to_le_bytes(),
+        ]
+        .concat();
+        rig.client_says(Computer, &saved_meta);
+        rig.mux.detach(Computer);
+        rig.run();
+        assert!(
+            rig.mux.inbox(Computer).is_empty(),
+            "acknowledged meta entries are dropped"
+        );
     }
 }

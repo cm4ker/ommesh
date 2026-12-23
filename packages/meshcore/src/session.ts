@@ -73,7 +73,34 @@ import {
   type McrsInfo,
   type PeerDataFrame,
 } from "./protocol/mcrs.js";
-import { KEEP_VERSION, TX_QUEUE_RELAY_VERSION, peerEntry, peerKeep, peerSaved, READ_MARK_PREFIX, readMarkOf, readMarkValue, textHash, type PeerSide, type ReadMark } from "./protocol/peer.js";
+import {
+  DELIVERY_PREFIX,
+  ECHO_PREFIX,
+  KEEP_VERSION,
+  READ_MARK_PREFIX,
+  TX_QUEUE_RELAY_VERSION,
+  deliveryEntryKey,
+  deliveryEntryValue,
+  deliveryOf,
+  echoEntryKey,
+  echoEntryValue,
+  echoesOf,
+  isMetaEntryKey,
+  parseDeliveryKey,
+  parseEchoKey,
+  peerEntry,
+  peerKeep,
+  peerSaved,
+  readMarkOf,
+  readMarkValue,
+  textHash,
+  type PeerDelivery,
+  type PeerDeliveryKey,
+  type PeerEcho,
+  type PeerEchoKey,
+  type PeerSide,
+  type ReadMark,
+} from "./protocol/peer.js";
 import type { Transport } from "./transport.js";
 
 export const TxQueueError = {
@@ -1598,8 +1625,12 @@ const FLOOD_REACH_MAX = 8;
 const LATE_ANSWER_MS = 60_000;
 /** How long reading a chat must stop before the other app sharing the radio hears of it. */
 const MARK_DELAY_MS = 500;
-/** How long a read mark from the other app waits for the message it names. */
+/** How long repeater echoes settle before being sent as one peer entry to the other app. */
+const ECHO_SHARE_DELAY_MS = 1500;
+/** How long a read mark or peer meta entry waits for the message it names. */
 const PENDING_MARK_MS = 60 * 60 * 1000;
+/** Upper bound on unmatched peer echo / delivery entries kept in memory. */
+const PENDING_META_LIMIT = 256;
 
 /** How long to wait for a remote node: the longer of the radio's estimate with room to spare and the time worked out for the answer, but not forever. */
 function replyWaitMs(estimateMs: number, holdMs: number, budgetMs: number): number {
@@ -1674,7 +1705,7 @@ export class MeshSession {
    * the link it was said on, how many messages were taken from the queue since, how many
    * mirrors were told and are in the state, and how many of each the relay was told are saved.
    */
-  private keeping: { client: MeshCoreClient; taken: number; told: number; mirrors: number; mirrorsTold: number } | null = null;
+  private keeping: { client: MeshCoreClient; taken: number; told: number; mirrors: number; mirrorsTold: number; meta: number; metaTold: number } | null = null;
   /** The mirrors counted so far, each once what it brought is in the state, in the order they came. */
   private mirrorCount: Promise<void> = Promise.resolve();
   /** Chats read here whose mark goes to the other app in a moment, so reading on goes as one. */
@@ -1683,6 +1714,12 @@ export class MeshSession {
   private marksTold = new Map<string, string>();
   /** Marks from the other app naming a message not here yet: it read it first, and the copy here is on its way. */
   private pendingMarks = new Map<string, ReadMark & { until: number }>();
+  /** Debounced per-message echo updates waiting to go to the other app sharing the radio. */
+  private echoShareTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Peer echo entries waiting for the message they name to arrive from the inbox. */
+  private pendingEchoes = new Map<string, { key: PeerEchoKey; echoes: PeerEcho[]; until: number }>();
+  /** Peer DM delivery confirmations waiting for the mirrored message they name. */
+  private pendingDeliveries = new Map<string, { key: PeerDeliveryKey; delivery: PeerDelivery; until: number }>();
   /** The stamp our last reaction went with: each goes with a later one, so no two are the same packet. */
   private reactionStamp = 0;
   /** How many tries a direct message gets before it is given up on; 1 leaves the next to the user. */
@@ -1861,7 +1898,7 @@ export class MeshSession {
   private startKeeping(version: number): void {
     const client = this.client;
     if (!client || !this.storage || version < KEEP_VERSION || this.keeping?.client === client) return;
-    this.keeping = { client, taken: 0, told: 0, mirrors: 0, mirrorsTold: 0 };
+    this.keeping = { client, taken: 0, told: 0, mirrors: 0, mirrorsTold: 0, meta: 0, metaTold: 0 };
     client.tell(peerKeep()).catch((e: Error) => this.log("error", `telling the relay this app keeps: ${e.message}`));
   }
 
@@ -1940,14 +1977,16 @@ export class MeshSession {
     const keeping = this.keeping;
     const taken = keeping?.taken ?? 0;
     const mirrors = keeping?.mirrors ?? 0;
+    const meta = keeping?.meta ?? 0;
     const saving = this.saveChain.catch(() => undefined).then(() => storage.save(key, history));
     this.saveChain = saving;
     try {
       await saving;
-      if (keeping && this.keeping === keeping && (taken > keeping.told || mirrors > keeping.mirrorsTold)) {
+      if (keeping && this.keeping === keeping && (taken > keeping.told || mirrors > keeping.mirrorsTold || meta > keeping.metaTold)) {
         keeping.told = taken;
         keeping.mirrorsTold = mirrors;
-        keeping.client.tell(peerSaved(taken, mirrors)).catch((e: Error) => this.log("error", `telling the relay what is saved: ${e.message}`));
+        keeping.metaTold = meta;
+        keeping.client.tell(peerSaved(taken, mirrors, meta)).catch((e: Error) => this.log("error", `telling the relay what is saved: ${e.message}`));
       }
     } catch (error) {
       this.log("error", `could not save: ${(error as Error).message}`);
@@ -2056,6 +2095,10 @@ export class MeshSession {
       for (const timer of this.markTimers.values()) clearTimeout(timer);
       this.markTimers.clear();
       this.marksTold.clear();
+      for (const timer of this.echoShareTimers.values()) clearTimeout(timer);
+      this.echoShareTimers.clear();
+      this.pendingEchoes.clear();
+      this.pendingDeliveries.clear();
       this.peerBacklog = [];
       this.keeping = null;
       if (this.state.wifi?.pending) {
@@ -3217,6 +3260,7 @@ export class MeshSession {
       delete unread[conversation];
       this.marksTold.delete(conversation);
       this.pendingMarks.delete(conversation);
+      this.dropPendingPeerMetaFor(conversation);
     }
     this.log("message", `dropped ${this.state.messages.length - messages.length} messages of channels no longer on the radio, from ${[...stale].join(", ")}`);
     this.set({ channels, chatKeys, messages, unread });
@@ -4085,6 +4129,7 @@ export class MeshSession {
   deleteConversation(conversation: string): void {
     this.marksTold.delete(conversation);
     this.pendingMarks.delete(conversation);
+    this.dropPendingPeerMetaFor(conversation);
     const unread = { ...this.state.unread };
     delete unread[conversation];
     this.set({ messages: this.state.messages.filter((m) => m.conversation !== conversation), unread });
@@ -4374,6 +4419,7 @@ export class MeshSession {
     } else if (frame.pathLen !== null && message.senderPrefix) {
       this.findDirectCopies(message.id, toHex(frame.senderPrefix), frame.pathLen);
     }
+    this.adoptPendingPeerMeta(message.id);
     if (this.pendingReactions.length) await this.adoptReactions(message);
   }
 
@@ -4427,9 +4473,26 @@ export class MeshSession {
   }
 
   private takePeerEntry(key: string, value: Uint8Array): void {
+    const isMeta = isMetaEntryKey(key);
+    const keeping = this.keeping;
+    if (isMeta && keeping) keeping.meta++;
     if (key.startsWith(READ_MARK_PREFIX)) {
       const mark = readMarkOf(value);
       if (mark) this.takeReadMark(key.slice(READ_MARK_PREFIX.length), mark);
+      return;
+    }
+    if (key.startsWith(ECHO_PREFIX)) {
+      const parsed = parseEchoKey(key);
+      const echoes = parsed ? echoesOf(value) : null;
+      const changed = parsed && echoes ? this.takePeerEchoes(key, parsed, echoes) : false;
+      if (keeping && !changed) this.ackNoopMeta(keeping);
+      return;
+    }
+    if (key.startsWith(DELIVERY_PREFIX)) {
+      const parsed = parseDeliveryKey(key);
+      const delivery = parsed ? deliveryOf(value) : null;
+      const changed = parsed && delivery ? this.takePeerDelivery(key, parsed, delivery) : false;
+      if (keeping && !changed) this.ackNoopMeta(keeping);
       return;
     }
     for (const listener of this.peerListeners) {
@@ -4438,6 +4501,245 @@ export class MeshSession {
       } catch (error) {
         console.error("peer listener threw", error);
       }
+    }
+  }
+
+  /**
+   * A duplicate or already-known `e:`/`d:` entry does not touch `state.messages` and
+   * therefore does not schedule a history write; once any in-flight save settles, advance
+   * only the meta counter so the relay drops it without rewriting storage.
+   */
+  private ackNoopMeta(keeping: NonNullable<MeshSession["keeping"]>): void {
+    if (this.saveTimer) return;
+    const meta = keeping.meta;
+    void this.saveChain.catch(() => undefined).then(() => {
+      if (this.keeping !== keeping || this.saveTimer || meta <= keeping.metaTold) return;
+      keeping.metaTold = meta;
+      keeping.client
+        .tell(peerSaved(keeping.told, keeping.mirrorsTold, meta))
+        .catch((e: Error) => this.log("error", `telling the relay what is saved: ${e.message}`));
+    });
+  }
+
+  private scheduleEchoShare(id: string): void {
+    if (!this.state.peer || !this.client) return;
+    const prev = this.echoShareTimers.get(id);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.echoShareTimers.delete(id);
+      this.tellEchoes(id);
+    }, ECHO_SHARE_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.echoShareTimers.set(id, timer);
+  }
+
+  private tellEchoes(id: string): void {
+    if (!this.state.peer || !this.client) return;
+    const message = this.state.messages.find((m) => m.id === id);
+    if (!message || message.echoes.length === 0) return;
+    const key = echoEntryKey(message.direction === "out", message.conversation, message.timestamp, textHash(message.text));
+    const maxBytes = Math.max(0, MAX_FRAME_SIZE - 3 - new TextEncoder().encode(key).length);
+    const value = echoEntryValue(message.echoes, maxBytes);
+    if (value.length === 0) return;
+    this.tellPeer(key, value);
+  }
+
+  private tellDelivery(id: string): void {
+    if (!this.state.peer || !this.client) return;
+    const message = this.state.messages.find((m) => m.id === id);
+    if (!message || message.direction !== "out" || message.status !== "delivered" || !isDirect(message)) return;
+    const key = deliveryEntryKey(message.conversation, message.timestamp, textHash(message.text));
+    const value = deliveryEntryValue({
+      delivered: true,
+      flood: message.flood === true,
+      roundTripMs: message.roundTripMs,
+      route: message.route,
+    });
+    this.tellPeer(key, value);
+  }
+
+  private findMatchingMessage(convShort: string, outgoing: boolean, timestamp: number, hash: number): MessageRecord | undefined {
+    const dir = outgoing ? "out" : "in";
+    for (let i = this.state.messages.length - 1; i >= 0; i--) {
+      const m = this.state.messages[i]!;
+      if (m.direction !== dir) continue;
+      if (!convMatchesShort(m.conversation, convShort)) continue;
+      if (textHash(m.text) !== hash) continue;
+      if (Math.abs(m.timestamp - timestamp) <= 2 || m.pastStamps?.includes(timestamp)) return m;
+    }
+    return undefined;
+  }
+
+  private takePeerEchoes(rawKey: string, key: PeerEchoKey, echoes: PeerEcho[]): boolean {
+    const now = this.now();
+    const message = this.findMatchingMessage(key.conversation, key.outgoing, key.timestamp, key.hash);
+    if (!message) {
+      for (const [k, p] of this.pendingEchoes) if (p.until < now) this.pendingEchoes.delete(k);
+      const existing = this.pendingEchoes.get(rawKey);
+      if (existing) {
+        const merged = [...existing.echoes];
+        for (const echo of echoes) {
+          const dk = echo.path.join(",");
+          if (!merged.some((e) => e.path.join(",") === dk)) merged.push(echo);
+        }
+        this.pendingEchoes.set(rawKey, { key, echoes: merged, until: now + PENDING_MARK_MS });
+      } else {
+        if (this.pendingEchoes.size >= PENDING_META_LIMIT) {
+          const oldest = this.pendingEchoes.keys().next().value;
+          if (oldest !== undefined) this.pendingEchoes.delete(oldest);
+        }
+        this.pendingEchoes.set(rawKey, { key, echoes, until: now + PENDING_MARK_MS });
+      }
+      return false;
+    }
+    this.pendingEchoes.delete(rawKey);
+    return this.applyPeerEchoes(message.id, echoes);
+  }
+
+  private applyPeerEchoes(id: string, echoes: readonly PeerEcho[]): boolean {
+    const message = this.state.messages.find((m) => m.id === id);
+    if (!message) return false;
+    const added: MessageEcho[] = [];
+    for (const echo of echoes) {
+      const dk = echo.path.join(",");
+      if (!message.echoes.some((e) => e.path.join(",") === dk) && !added.some((e) => e.path.join(",") === dk)) {
+        added.push({ path: [...echo.path], snr: echo.snr });
+      }
+    }
+    const nextEchoes = added.length ? [...message.echoes, ...added] : message.echoes;
+    // Avoid echoing the same set back if a local debounce timer is still running.
+    const pendingShare = this.echoShareTimers.get(id);
+    if (pendingShare && nextEchoes.every((mine) => echoes.some((theirs) => theirs.path.join(",") === mine.path.join(",")))) {
+      clearTimeout(pendingShare);
+      this.echoShareTimers.delete(id);
+    }
+    const patch: Partial<MessageRecord> = {};
+    let changed = false;
+    if (added.length > 0) {
+      patch.echoes = nextEchoes;
+      changed = true;
+    }
+    if (message.direction === "out" && nextEchoes.some((e) => e.path.length > 0)) {
+      const timer = this.silenceTimers.get(id);
+      if (timer) {
+        clearTimeout(timer);
+        this.silenceTimers.delete(id);
+      }
+      if (
+        message.status === "unheard" ||
+        (message.status === "sending" && this.radioTexts.get(id)?.started && parseConversation(message.conversation).kind === "channel")
+      ) {
+        patch.status = "sent";
+        changed = true;
+      }
+      if (message.retryPlan) {
+        patch.retryPlan = null;
+        changed = true;
+      }
+    }
+    if (changed) this.patchMessage(id, patch);
+    return changed;
+  }
+
+  private takePeerDelivery(rawKey: string, key: PeerDeliveryKey, delivery: PeerDelivery): boolean {
+    const now = this.now();
+    const message = this.findMatchingMessage(key.conversation, true, key.timestamp, key.hash);
+    if (!message) {
+      for (const [k, p] of this.pendingDeliveries) if (p.until < now) this.pendingDeliveries.delete(k);
+      if (!this.pendingDeliveries.has(rawKey) && this.pendingDeliveries.size >= PENDING_META_LIMIT) {
+        const oldest = this.pendingDeliveries.keys().next().value;
+        if (oldest !== undefined) this.pendingDeliveries.delete(oldest);
+      }
+      this.pendingDeliveries.set(rawKey, { key, delivery, until: now + PENDING_MARK_MS });
+      return false;
+    }
+    this.pendingDeliveries.delete(rawKey);
+    return this.applyPeerDelivery(message.id, delivery);
+  }
+
+  private applyPeerDelivery(id: string, delivery: PeerDelivery): boolean {
+    const message = this.state.messages.find((m) => m.id === id);
+    if (!message || message.direction !== "out") return false;
+    const patch: Partial<MessageRecord> = {};
+    let changed = false;
+    if (delivery.delivered) {
+      if (message.status !== "delivered") {
+        patch.status = "delivered";
+        patch.retryPlan = null;
+        patch.error = null;
+        changed = true;
+        const timer = this.ackTimers.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          this.ackTimers.delete(id);
+        }
+      }
+      if (message.roundTripMs === null && delivery.roundTripMs !== null) {
+        patch.roundTripMs = delivery.roundTripMs;
+        changed = true;
+      }
+    }
+    if (message.flood === null && (delivery.delivered || delivery.flood)) {
+      patch.flood = delivery.flood;
+      changed = true;
+    } else if (delivery.flood && !message.flood) {
+      patch.flood = true;
+      changed = true;
+    }
+    if (message.route === null && delivery.route !== null) {
+      patch.route = [...delivery.route];
+      changed = true;
+    }
+    if (changed) {
+      this.patchMessage(id, patch);
+      if (delivery.delivered) {
+        const target = parseConversation(message.conversation);
+        if (target.kind === "contact") this.heardFrom(target.key, Math.min(message.timestamp * 1000, this.now()));
+      }
+    }
+    return changed;
+  }
+
+  private adoptPendingPeerMeta(id: string): void {
+    if (this.pendingEchoes.size === 0 && this.pendingDeliveries.size === 0) return;
+    const now = this.now();
+    for (const [k, p] of this.pendingEchoes) if (p.until < now) this.pendingEchoes.delete(k);
+    for (const [k, p] of this.pendingDeliveries) if (p.until < now) this.pendingDeliveries.delete(k);
+    const message = this.state.messages.find((m) => m.id === id);
+    if (!message) return;
+    const outgoing = message.direction === "out";
+    const hash = textHash(message.text);
+    for (const [k, p] of [...this.pendingEchoes]) {
+      if (
+        p.key.outgoing === outgoing &&
+        p.key.hash === hash &&
+        convMatchesShort(message.conversation, p.key.conversation) &&
+        (Math.abs(message.timestamp - p.key.timestamp) <= 2 || message.pastStamps?.includes(p.key.timestamp))
+      ) {
+        this.pendingEchoes.delete(k);
+        this.applyPeerEchoes(id, p.echoes);
+      }
+    }
+    if (outgoing) {
+      for (const [k, p] of [...this.pendingDeliveries]) {
+        if (
+          p.key.hash === hash &&
+          convMatchesShort(message.conversation, p.key.conversation) &&
+          (Math.abs(message.timestamp - p.key.timestamp) <= 2 || message.pastStamps?.includes(p.key.timestamp))
+        ) {
+          this.pendingDeliveries.delete(k);
+          this.applyPeerDelivery(id, p.delivery);
+        }
+      }
+    }
+  }
+
+  private dropPendingPeerMetaFor(conversation: string): void {
+    for (const [k, p] of this.pendingEchoes) {
+      if (convMatchesShort(conversation, p.key.conversation)) this.pendingEchoes.delete(k);
+    }
+    for (const [k, p] of this.pendingDeliveries) {
+      if (convMatchesShort(conversation, p.key.conversation)) this.pendingDeliveries.delete(k);
     }
   }
 
@@ -4784,6 +5086,7 @@ export class MeshSession {
       if (message.retryPlan) patch.retryPlan = null;
     }
     this.patchMessage(id, patch);
+    this.scheduleEchoShare(id);
   }
 
   private patchMessage(id: string, patch: Partial<MessageRecord>): void {
@@ -5423,7 +5726,7 @@ export class MeshSession {
             const message = this.state.messages.find((m) => m.id === id);
             if (message) void this.watchEchoes(message, index, true);
           }
-          this.armSilence(id);
+          if (!this.state.messages.find((m) => m.id === id)?.echoes.length) this.armSilence(id);
         });
       }
     } catch (error) {
@@ -5469,6 +5772,7 @@ export class MeshSession {
             ...stamps,
           });
         }
+        this.adoptPendingPeerMeta(known.id);
         return;
       }
       this.patchMessage(known.id, {
@@ -5481,6 +5785,7 @@ export class MeshSession {
         ...stamps,
       });
       sent(known.id, known.timestamp !== timestamp);
+      this.adoptPendingPeerMeta(known.id);
       return;
     }
     const now = this.now();
@@ -5508,6 +5813,7 @@ export class MeshSession {
     };
     this.set({ messages: [...this.state.messages, message] });
     if (!late) sent(message.id, true);
+    this.adoptPendingPeerMeta(message.id);
   }
 
   private isRoom(conversation: string): boolean {
@@ -7438,6 +7744,7 @@ export class MeshSession {
           if (timer) clearTimeout(timer);
           this.ackTimers.delete(message.id);
           this.patchMessage(message.id, { status: "delivered", roundTripMs: frame.roundTripMs, retryPlan: null, error: null });
+          this.tellDelivery(message.id);
           // Only the one it went to could read it and acknowledge it.
           const target = parseConversation(message.conversation);
           if (target.kind === "contact") this.heardFrom(target.key, this.now());
@@ -7446,7 +7753,10 @@ export class MeshSession {
           const update = this.lastPathUpdate;
           if (message.flood && update && message.conversation === contactConversation(update.key) && this.now() - update.at < 5000) {
             void update.record.then((record) => {
-              if (record) this.patchMessage(message.id, { route: contactRoute(record) });
+              if (record) {
+                this.patchMessage(message.id, { route: contactRoute(record) });
+                this.tellDelivery(message.id);
+              }
             });
           }
         } else {
@@ -7628,4 +7938,15 @@ function maskReply(reply: string): string {
 /** Whether `a` and `b` name the same radio. */
 export function sameKey(a: Uint8Array, b: Uint8Array): boolean {
   return bytesEqual(a, b);
+}
+
+/** Matches a full conversation id (`ch:0`, `c:<64hex>`, `p:<12hex>`) against a compacted peer key. */
+function convMatchesShort(conversation: string, short: string): boolean {
+  if (short.startsWith("ch:")) return conversation === short;
+  const prefix = short.startsWith("c:") || short.startsWith("p:") ? short.slice(2).toLowerCase() : "";
+  if (!prefix) return conversation === short;
+  const lower = conversation.toLowerCase();
+  if (lower.startsWith("c:")) return lower.slice(2).startsWith(prefix);
+  if (lower.startsWith("p:")) return lower.slice(2) === prefix;
+  return false;
 }

@@ -10,7 +10,12 @@ use meshcore_protocol::{
     lpp::{decode_lpp, lpp_type_name, LppReading},
     mcrs::{encode_send_peer_data_body, has_mcrs_cap, is_meshcore_rs_version, mcrs_board_name, read_mcrs_info, read_peer_data_frame, read_peer_data_sent, BOARD_HELTEC_V4, CAP_PEER_DATA, CAP_WIFI, ROLE_COMPANION, SUB_INFO, SUB_SEND_PEER_DATA, SUB_SYNC_PEER_DATA},
     packet::{parse_advert, parse_raw_packet, PAYLOAD_TYPE_GROUP_TEXT, ROUTE_TYPE_FLOOD},
-    peer::{peer_entry, peer_keep, peer_saved, read_mark_of, read_mark_value, text_hash, PeerSide, ReadMark},
+    peer::{
+        delivery_entry_key, delivery_entry_value, delivery_of, echo_entry_key, echo_entry_value,
+        echoes_of, is_meta_entry_key, parse_delivery_key, parse_echo_key, peer_entry,
+        peer_entry_max_value_len, peer_keep, peer_saved, peer_saved_meta, read_mark_of,
+        read_mark_value, text_hash, PeerDelivery, PeerEcho, PeerSide, ReadMark,
+    },
     push::{encode_thresholds, read_pushed, read_subscribe_answer, subscribe_request, unsubscribe_request, PushThreshold, PushableType},
     reaction::{crockford, decode_reaction, direct_reaction_text, encode_reaction, looks_like_emoji, message_hash, parse_direct_reaction, parse_text_reaction, Reaction},
     region::{read_region_list, region_key, region_name, regions_request, UNSCOPED},
@@ -262,11 +267,85 @@ fn packet_and_peer_helpers() {
     assert_eq!(parsed_adv.name, "Hill");
     assert_eq!(parsed_adv.kind, ADV_TYPE_REPEATER);
 
-    assert_eq!(peer_keep(), vec![PEER, PEER_KEEP, KEEP_MIRRORS]);
+    assert_eq!(peer_keep(), vec![PEER, PEER_KEEP, KEEP_MIRRORS | KEEP_META]);
     assert_eq!(peer_saved(3, 1).len(), 10);
+    assert_eq!(peer_saved_meta(3, 1, 0).len(), 10);
+    assert_eq!(peer_saved_meta(3, 1, 2).len(), 14);
     assert_eq!(peer_entry("r:ch:0", &[1, 2]).unwrap()[0], PEER);
     let mark = ReadMark { timestamp: 123, hash: text_hash("hi") };
     assert_eq!(read_mark_of(&read_mark_value(mark)), Some(mark));
+
+    // Echo peer entry roundtrip (0-hop direct, 1-byte, 2-byte, 3-byte hashes, negative SNR).
+    let full_contact = format!("c:{}", "ab".repeat(32));
+    let ch_key = echo_entry_key(true, "ch:0", 1_760_000_123, text_hash("hello mesh"));
+    assert!(is_meta_entry_key(&ch_key));
+    assert!(!is_meta_entry_key("r:ch:0"));
+    assert!(!is_meta_entry_key("s:theme"));
+    let parsed_ch = parse_echo_key(&ch_key).unwrap();
+    assert!(parsed_ch.outgoing);
+    assert_eq!(parsed_ch.conversation, "ch:0");
+    assert_eq!(parsed_ch.timestamp, 1_760_000_123);
+    assert_eq!(parsed_ch.hash, text_hash("hello mesh"));
+
+    let dm_key = echo_entry_key(false, &full_contact, 1_760_000_456, text_hash("dm"));
+    let parsed_dm = parse_echo_key(&dm_key).unwrap();
+    assert!(!parsed_dm.outgoing);
+    assert_eq!(parsed_dm.conversation, "c:abababababab");
+
+    let echoes = vec![
+        PeerEcho { path: vec![], snr: 12.25 },
+        PeerEcho { path: vec!["79".into()], snr: -4.5 },
+        PeerEcho { path: vec!["7932".into(), "abcd".into()], snr: 8.75 },
+        PeerEcho { path: vec!["112233".into()], snr: 0.0 },
+    ];
+    let val = echo_entry_value(&echoes, peer_entry_max_value_len(&ch_key));
+    assert!(3 + ch_key.len() + val.len() <= MAX_FRAME_SIZE);
+    assert_eq!(echoes_of(&val), Some(echoes));
+
+    // When echoes overflow max_bytes, 1-hop direct repeaters are prioritized over multi-hop chains.
+    let overflow = vec![
+        PeerEcho { path: vec!["aa".into(), "bb".into(), "cc".into(), "dd".into()], snr: 1.0 },
+        PeerEcho { path: vec!["11".into()], snr: 9.0 },
+        PeerEcho { path: vec!["22".into()], snr: 6.5 },
+    ];
+    let tight = echo_entry_value(&overflow, 1 + 3 + 3);
+    let kept = echoes_of(&tight).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].path, vec!["11"]);
+    assert_eq!(kept[1].path, vec!["22"]);
+
+    // DM delivery entry roundtrip (direct route, 0-hop route, flood without route).
+    let d_key = delivery_entry_key(&full_contact, 1_760_000_789, text_hash("ping"));
+    assert!(is_meta_entry_key(&d_key));
+    let parsed_d = parse_delivery_key(&d_key).unwrap();
+    assert_eq!(parsed_d.conversation, "c:abababababab");
+    assert_eq!(parsed_d.timestamp, 1_760_000_789);
+    assert_eq!(parsed_d.hash, text_hash("ping"));
+
+    for delivery in [
+        PeerDelivery {
+            delivered: true,
+            flood: false,
+            round_trip_ms: Some(1450),
+            route: Some(vec!["aa".into(), "bb".into()]),
+        },
+        PeerDelivery {
+            delivered: true,
+            flood: false,
+            round_trip_ms: Some(320),
+            route: Some(vec![]),
+        },
+        PeerDelivery {
+            delivered: true,
+            flood: true,
+            round_trip_ms: None,
+            route: None,
+        },
+    ] {
+        let encoded = delivery_entry_value(&delivery);
+        assert!(3 + d_key.len() + encoded.len() <= MAX_FRAME_SIZE);
+        assert_eq!(delivery_of(&encoded), Some(delivery));
+    }
 }
 
 #[test]

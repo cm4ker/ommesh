@@ -173,6 +173,8 @@ pub const PEER_VERSION: u8 = 3;
 /// First relay that understands tracked sends and waits for TX before mirroring.
 pub const TX_QUEUE_RELAY_VERSION: u8 = 3;
 pub const KEEP_MIRRORS: u8 = 1;
+/// Second flag bit in `PEER_KEEP`: the client also counts `e:` / `d:` peer entries in `PEER_SAVED`.
+pub const KEEP_META: u8 = 2;
 pub const KEEP_VERSION: u8 = 2;
 
 pub fn is_push_code(code: u8) -> bool {

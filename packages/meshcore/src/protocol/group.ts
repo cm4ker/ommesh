@@ -37,3 +37,14 @@ export async function groupDataPayload(secret: Uint8Array, dataType: number, dat
 export async function heardGroupTextPayload(secret: Uint8Array, timestamp: number, txtType: number, text: string): Promise<Uint8Array> {
   return wasm.heardGroupTextPayload(secret, timestamp >>> 0, txtType & 0xff, text);
 }
+
+export interface DecryptedGroupText {
+  timestamp: number;
+  txtType: number;
+  text: string;
+}
+
+/** Verifies MAC and decrypts a raw `PT_GRP_TXT` payload (`[ch_hash, mac2, cipher...]`). */
+export function decryptGroupTextPayload(secret: Uint8Array, raw: Uint8Array): DecryptedGroupText | null {
+  return (wasm.decryptGroupTextPayload(secret, raw) as DecryptedGroupText | null) ?? null;
+}

@@ -1,6 +1,6 @@
 //! Group / channel packet encryption and MAC (AES-128-ECB + HMAC-SHA256).
 
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::{Aes128, Block};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -114,6 +114,75 @@ pub fn group_data_payload(secret: &[u8], data_type: u16, data: &[u8]) -> Vec<u8>
     let mut w = ByteWriter::new();
     w.u16(data_type).u8(data.len() as u8).bytes(data);
     group_payload(secret, &w.into_bytes())
+}
+
+/// Decrypted text message inside a `GRP_TXT` (0x05) payload.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecryptedGroupText {
+    pub timestamp: u32,
+    pub txt_type: u8,
+    pub text: String,
+}
+
+fn decrypt_blocks(key: &[u8; CIPHER_KEY_SIZE], cipher_bytes: &[u8]) -> Vec<u8> {
+    let cipher = Aes128::new_from_slice(key).expect("16-byte AES-128 key");
+    let mut out = cipher_bytes.to_vec();
+    for chunk in out.chunks_exact_mut(16) {
+        let block = Block::from_mut_slice(chunk);
+        cipher.decrypt_block(block);
+    }
+    out
+}
+
+/// Verifies channel hash + 2-byte HMAC-SHA256 and decrypts a `GRP_TXT`/`GRP_DATA` payload.
+pub fn decrypt_group_payload(secret: &[u8], raw_payload: &[u8]) -> Option<Vec<u8>> {
+    if raw_payload.len() < 1 + CIPHER_MAC_SIZE + 16 {
+        return None;
+    }
+    if raw_payload[0] != channel_hash(secret) {
+        return None;
+    }
+    let mac = &raw_payload[1..1 + CIPHER_MAC_SIZE];
+    let cipher_bytes = &raw_payload[1 + CIPHER_MAC_SIZE..];
+    if cipher_bytes.is_empty() || cipher_bytes.len() % 16 != 0 {
+        return None;
+    }
+    let mut field = [0u8; HMAC_KEY_SIZE];
+    let copy = secret.len().min(HMAC_KEY_SIZE);
+    field[..copy].copy_from_slice(&secret[..copy]);
+    let expected = mac_tag(&field, cipher_bytes);
+    if mac != expected {
+        return None;
+    }
+    let mut aes_key = [0u8; CIPHER_KEY_SIZE];
+    aes_key.copy_from_slice(&field[..CIPHER_KEY_SIZE]);
+    Some(decrypt_blocks(&aes_key, cipher_bytes))
+}
+
+/// Decrypts an archived `MC_PT_GRP_TXT` (0x05) payload with a channel secret.
+/// Only admits plain channel texts (`(plain[4] >> 2) == 0`).
+pub fn decrypt_group_text_payload(secret: &[u8], raw_payload: &[u8]) -> Option<DecryptedGroupText> {
+    let plain = decrypt_group_payload(secret, raw_payload)?;
+    if plain.len() < 5 {
+        return None;
+    }
+    let txt_type = plain[4] >> 2;
+    if txt_type != 0 {
+        return None;
+    }
+    let timestamp = u32::from_le_bytes([plain[0], plain[1], plain[2], plain[3]]);
+    let text_slice = &plain[5..];
+    let end = text_slice
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(text_slice.len());
+    let text = String::from_utf8_lossy(&text_slice[..end]).into_owned();
+    Some(DecryptedGroupText {
+        timestamp,
+        txt_type,
+        text,
+    })
 }
 
 /// Payload of an overheard channel message (`timestamp`, `txt_type << 2`, `text`).

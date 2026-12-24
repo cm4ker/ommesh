@@ -1,14 +1,18 @@
 /**
- * Client-side state for unified Repeater · Spooler (`MCSP` v2.1) archives and
- * companion catch-up sessions. Kept outside `SessionState` so cached archive
- * counters, ACL snapshots, preferred main spooler, and disconnect suggestions
- * persist cleanly per radio without touching the core session schema.
+ * Client-side state for unified Repeater · Spooler (`MCSP` v2.3 direct over MCEP `0x0B`
+ * + legacy v2.1 CLI fallback) archives. Kept outside `SessionState` so cached archive
+ * counters, covered sequence intervals, known hashes, preferred main spooler, and
+ * disconnect suggestions persist cleanly per radio without touching the core session schema.
  */
 
 import { useSyncExternalStore } from "react";
 import {
   AdvType,
+  cloneMcspSyncStore,
+  drainMcspLiveHashes,
+  emptyMcspSyncStore,
   hasSpoolerClientFeature,
+  hasSpoolerDirectFeature,
   hasSpoolerFeature,
   isCliError,
   NodeCommandError,
@@ -16,21 +20,41 @@ import {
   parseSpoolerAcl,
   parseSpoolerState,
   parseSpoolerStats,
+  runMcspDirectSync,
   type CatchupStatus,
   type ContactRecord,
+  type McspSpoolerCursor,
+  type McspSyncProgress,
+  type McspSyncStore,
   type SessionState,
   type SpoolerStats,
 } from "@meshnet/meshcore";
+import { errorText } from "../i18n/errors.js";
 import { t } from "../i18n/index.js";
 import { ownKey } from "./instance.js";
 import { kindLabel } from "./nodes.js";
 import { session } from "./session.js";
 import { readSetting, writeSetting } from "./storage.js";
+import { toast } from "./toast.js";
 
 /** Minimum offline interval before suggesting a manual catch-up check after reconnect (15 minutes). */
 export const CATCHUP_SUGGEST_AWAY_MS = 15 * 60_000;
 const CATCHUP_POLL_MS = 1500;
 const STORAGE_KEY = ownKey("meshnet.spooler");
+
+export type CatchupWindowChoice = "auto" | "2h" | "12h" | "24h" | "72h";
+
+export const WINDOW_CHOICE_SEC: Record<Exclude<CatchupWindowChoice, "auto">, number> = {
+  "2h": 2 * 3600,
+  "12h": 12 * 3600,
+  "24h": 24 * 3600,
+  "72h": 72 * 3600,
+};
+
+export interface StartCatchupOptions {
+  window?: CatchupWindowChoice;
+  older?: boolean;
+}
 
 export interface CachedSpoolerStats extends SpoolerStats {
   at: number;
@@ -43,12 +67,20 @@ export interface CachedSpoolerAcl {
 
 export interface CatchupRun {
   active: boolean;
+  /** True when running MCSP v2.3 direct over MCEP `0x0B`; false for legacy v1 CLI catch-up. */
+  direct: boolean;
   peerKey: string | null;
   peerName: string;
+  /** Legacy v1 CLI status. */
   status: CatchupStatus | null;
+  /** Live MCSP v2.3 direct sync progress. */
+  progress: McspSyncProgress | null;
   startedAt: number | null;
   finishedAt: number | null;
   finishedRx: number | null;
+  /** True when older records remain beyond the scanned window (enables "Older…" button). */
+  hasOlder: boolean;
+  aborted: boolean;
   error: string | null;
 }
 
@@ -63,6 +95,8 @@ export interface SpoolerStoreState {
   lastSeenAt: Record<string, number>;
   /** Offline gap observed on the latest reconnect, per companion key, until acted on or dismissed. */
   pendingAwayMs: Record<string, number>;
+  /** Persistent MCSP v2.3 sync state (known hashes + covered seq intervals), per companion radio key. */
+  syncState: Record<string, McspSyncStore>;
   /** Live companion catch-up progress. */
   catchup: CatchupRun;
 }
@@ -71,18 +105,32 @@ interface PersistedSpooler {
   mainSpooler?: Record<string, string>;
   stats?: Record<string, CachedSpoolerStats>;
   lastSeenAt?: Record<string, number>;
+  syncState?: Record<string, McspSyncStore>;
 }
 
 const EMPTY_RUN: CatchupRun = {
   active: false,
+  direct: false,
   peerKey: null,
   peerName: "",
   status: null,
+  progress: null,
   startedAt: null,
   finishedAt: null,
   finishedRx: null,
+  hasOlder: false,
+  aborted: false,
   error: null,
 };
+
+function restoreSyncState(raw: Record<string, McspSyncStore> | undefined): Record<string, McspSyncStore> {
+  const out: Record<string, McspSyncStore> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k && v && typeof v === "object") out[k] = cloneMcspSyncStore(v);
+  }
+  return out;
+}
 
 function restore(): SpoolerStoreState {
   const saved = readSetting<PersistedSpooler | null>(STORAGE_KEY, null);
@@ -92,6 +140,7 @@ function restore(): SpoolerStoreState {
     acl: {},
     lastSeenAt: saved?.lastSeenAt && typeof saved.lastSeenAt === "object" ? { ...saved.lastSeenAt } : {},
     pendingAwayMs: {},
+    syncState: restoreSyncState(saved?.syncState),
     catchup: EMPTY_RUN,
   };
 }
@@ -99,6 +148,8 @@ function restore(): SpoolerStoreState {
 let store: SpoolerStoreState = restore();
 const listeners = new Set<() => void>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let activeAbort: AbortController | null = null;
+let drainingLiveHashes = false;
 let lastStatus: SessionState["status"] = "idle";
 let lastSelfKey: string | null = null;
 
@@ -107,6 +158,7 @@ function persist(): void {
     mainSpooler: store.mainSpooler,
     stats: store.stats,
     lastSeenAt: store.lastSeenAt,
+    syncState: store.syncState,
   } satisfies PersistedSpooler);
 }
 
@@ -127,6 +179,26 @@ export function subscribeSpooler(listener: () => void): () => void {
 
 export function useSpoolerStore(): SpoolerStoreState {
   return useSyncExternalStore(subscribeSpooler, getSpoolerStore);
+}
+
+/** Returns persisted MCSP v2.3 cursor for `(radioKey, peerKey)`, if any. */
+export function getSpoolerCursor(
+  radioKey: string,
+  peerKey: string | null | undefined,
+  snap: SpoolerStoreState = store,
+): McspSpoolerCursor | null {
+  if (!radioKey || !peerKey) return null;
+  return snap.syncState[radioKey]?.spoolers[peerKey.toLowerCase()] ?? null;
+}
+
+/** Clears local MCSP v2.3 covered-interval cursor for one spooler (or all for a radio). */
+export function clearSpoolerCursor(radioKey: string, peerKey?: string): void {
+  const existing = store.syncState[radioKey];
+  if (!existing) return;
+  const cloned = cloneMcspSyncStore(existing);
+  if (peerKey) delete cloned.spoolers[peerKey.toLowerCase()];
+  else cloned.spoolers = {};
+  emit({ ...store, syncState: { ...store.syncState, [radioKey]: cloned } }, true);
 }
 
 /** Whether a repeater is known to act as a Spooler (via MCEP v4 feature `0x18`, cached stats, or settings). */
@@ -229,7 +301,28 @@ export function dismissCatchupSummary(): void {
   emit({ ...store, catchup: EMPTY_RUN });
 }
 
-/** Tracks companion connection transitions to detect offline windows >= 15 minutes. */
+/** Drains Companion's `LIVE_HASHES` ring into persistent local store (best-effort, v2 Companion only). */
+export async function drainLiveHashesNow(): Promise<number> {
+  const state = session.getState();
+  const selfKey = state.self?.key;
+  if (state.status !== "ready" || !selfKey || !hasSpoolerDirectFeature(state.mcrs)) return 0;
+  if (drainingLiveHashes) return 0;
+  drainingLiveHashes = true;
+  try {
+    const cur = store.syncState[selfKey] ?? emptyMcspSyncStore();
+    const res = await drainMcspLiveHashes(session, cur);
+    if (res.added > 0 || res.truncated || res.store.liveHashSeq !== cur.liveHashSeq) {
+      emit({ ...store, syncState: { ...store.syncState, [selfKey]: res.store } }, true);
+    }
+    return res.added;
+  } catch {
+    return 0;
+  } finally {
+    drainingLiveHashes = false;
+  }
+}
+
+/** Tracks companion connection transitions to detect offline windows >= 15 minutes and drain live hashes. */
 export function syncSessionPresence(state: SessionState, now = Date.now()): void {
   const selfKey = state.self?.key ?? null;
   const status = state.status;
@@ -244,6 +337,9 @@ export function syncSessionPresence(state: SessionState, now = Date.now()): void
     if (becameReady || !prevSeen || now - prevSeen >= 60_000) {
       emit({ ...store, lastSeenAt: nextSeen, pendingAwayMs }, true);
     }
+    if (becameReady && hasSpoolerDirectFeature(state.mcrs)) {
+      void drainLiveHashesNow();
+    }
   } else if (lastStatus === "ready" && lastSelfKey) {
     const nextSeen = { ...store.lastSeenAt, [lastSelfKey]: now };
     emit({ ...store, lastSeenAt: nextSeen }, true);
@@ -252,8 +348,13 @@ export function syncSessionPresence(state: SessionState, now = Date.now()): void
   lastSelfKey = selfKey;
 }
 
-/** Clears polling and updates store from a fresh `catchup status` read. */
+/** Clears polling and updates store from a fresh `catchup status` read (legacy v1) or drains live hashes (v2). */
 export async function pollCatchupStatus(): Promise<CatchupStatus | null> {
+  const state = session.getState();
+  if (hasSpoolerDirectFeature(state.mcrs)) {
+    await drainLiveHashesNow();
+    return null;
+  }
   try {
     const st = await session.getCatchupStatus();
     if (!st) return null;
@@ -268,6 +369,7 @@ export async function pollCatchupStatus(): Promise<CatchupStatus | null> {
       catchup: {
         ...prev,
         active,
+        direct: false,
         status: st,
         finishedAt: !active && prev.active ? Date.now() : prev.finishedAt,
         finishedRx: !active && prev.active ? st.rxItems : prev.finishedRx,
@@ -302,23 +404,131 @@ function ensurePolling(): void {
   }, CATCHUP_POLL_MS);
 }
 
-/** Starts MCSP v2.1 catch-up against a specific repeater-spooler (or the main spooler). */
-export async function startCatchup(peerKey?: string): Promise<void> {
+/**
+ * Starts archive sync against a Repeater · Spooler:
+ * - On MCEP `SpoolerClient >= 2` Companions: runs MCSP v2.3 directly from the App over MCEP `0x0B`
+ *   (newest-first `REVERSE | INDEX_ONLY | MAX_AGE`, full App-DB + live-hash dedup, bypassing `msgq`).
+ * - On legacy `SpoolerClient === 1` Companions: falls back to Companion CLI `catchup`.
+ */
+export async function startCatchup(peerKey?: string, opts: StartCatchupOptions = {}): Promise<void> {
   const state = session.getState();
+  const selfKey = state.self?.key ?? "";
   const targetKey = peerKey ?? preferredSpoolerKey(state) ?? undefined;
   const contact = targetKey ? state.contacts[targetKey] : undefined;
   const peerName = contact?.name || contact?.prefix || "";
-  if (state.self?.key) dismissCatchupSuggestion(state.self.key);
+  const awayMs = selfKey ? store.pendingAwayMs[selfKey] : undefined;
+  if (selfKey) dismissCatchupSuggestion(selfKey);
+
+  if (hasSpoolerDirectFeature(state.mcrs)) {
+    if (!targetKey || !/^[0-9a-f]{64}$/i.test(targetKey)) {
+      throw new Error("Select a repeater-spooler with a known public key.");
+    }
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+    }
+    const controller = new AbortController();
+    activeAbort = controller;
+
+    const mode = opts.older ? "older" : opts.window && opts.window !== "auto" ? "window" : "auto";
+    const maxAgeSec = !opts.older && opts.window && opts.window !== "auto" ? WINDOW_CHOICE_SEC[opts.window] : undefined;
+    const currentSyncStore = selfKey ? (store.syncState[selfKey] ?? emptyMcspSyncStore()) : emptyMcspSyncStore();
+
+    emit({
+      ...store,
+      catchup: {
+        active: true,
+        direct: true,
+        peerKey: targetKey,
+        peerName,
+        status: null,
+        progress: null,
+        startedAt: Date.now(),
+        finishedAt: null,
+        finishedRx: null,
+        hasOlder: false,
+        aborted: false,
+        error: null,
+      },
+    });
+
+    // Run in the background so UI buttons/sheets close immediately while live progress renders in CatchUpStrip.
+    void runMcspDirectSync(session, {
+      peerKey: targetKey,
+      mode,
+      ...(maxAgeSec !== undefined ? { maxAgeSec } : {}),
+      ...(awayMs !== undefined ? { awayMs } : {}),
+      store: currentSyncStore,
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (activeAbort !== controller) return;
+        emit({
+          ...store,
+          catchup: {
+            ...store.catchup,
+            active: progress.phase !== "done" && progress.phase !== "aborted",
+            progress,
+            hasOlder: progress.hasOlder,
+          },
+        });
+      },
+    })
+      .then((res) => {
+        if (activeAbort === controller) activeAbort = null;
+        const nextSyncState = selfKey ? { ...store.syncState, [selfKey]: res.store } : store.syncState;
+        const showSummary = !res.aborted || res.progress.ingestedCount > 0;
+        emit(
+          {
+            ...store,
+            syncState: nextSyncState,
+            catchup: showSummary
+              ? {
+                  ...store.catchup,
+                  active: false,
+                  direct: true,
+                  progress: res.progress,
+                  finishedAt: Date.now(),
+                  finishedRx: res.progress.ingestedCount,
+                  hasOlder: res.progress.hasOlder,
+                  aborted: res.aborted,
+                  error: null,
+                }
+              : EMPTY_RUN,
+          },
+          Boolean(selfKey),
+        );
+      })
+      .catch((err: unknown) => {
+        if (activeAbort === controller) activeAbort = null;
+        const msg = errorText(err);
+        toast(msg, "error");
+        emit({
+          ...store,
+          catchup: {
+            ...store.catchup,
+            active: false,
+            error: msg,
+          },
+        });
+      });
+    return;
+  }
+
+  // Legacy v1 CLI catch-up
   emit({
     ...store,
     catchup: {
       active: true,
+      direct: false,
       peerKey: targetKey ?? null,
       peerName,
       status: null,
+      progress: null,
       startedAt: Date.now(),
       finishedAt: null,
       finishedRx: null,
+      hasOlder: false,
+      aborted: false,
       error: null,
     },
   });
@@ -336,16 +546,25 @@ export async function startCatchup(peerKey?: string): Promise<void> {
 }
 
 export async function stopCatchup(): Promise<void> {
+  if (activeAbort) {
+    const ctrl = activeAbort;
+    activeAbort = null;
+    ctrl.abort();
+    return;
+  }
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  await session.stopCatchup();
+  if (!hasSpoolerDirectFeature(session.getState().mcrs)) {
+    await session.stopCatchup();
+  }
   emit({
     ...store,
     catchup: {
       ...store.catchup,
       active: false,
+      aborted: true,
       finishedAt: Date.now(),
       finishedRx: store.catchup.status?.rxItems ?? store.catchup.finishedRx,
     },
@@ -353,6 +572,7 @@ export async function stopCatchup(): Promise<void> {
 }
 
 export async function retryCatchupDeferred(): Promise<number> {
+  if (hasSpoolerDirectFeature(session.getState().mcrs)) return 0;
   const recovered = await session.retryCatchupDeferred();
   void pollCatchupStatus();
   return recovered;

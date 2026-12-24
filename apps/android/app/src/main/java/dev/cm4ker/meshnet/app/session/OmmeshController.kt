@@ -3252,6 +3252,38 @@ class OmmeshController(
         }
     }
 
+    fun startMcspSync(peerKeyHex: String, mode: String = "auto", maxAgeS: Int = 0) {
+        appendLog("MCSP sync start: ${peerKeyHex.take(12)} mode=$mode maxAge=${maxAgeS}s")
+        sessionHandler.post {
+            executeOnWorker(
+                requireSession().startMcspSync(
+                    peerKeyHex,
+                    mode,
+                    maxAgeS.coerceAtLeast(0).toUInt(),
+                    System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun stopMcspSync() {
+        sessionHandler.post {
+            executeOnWorker(requireSession().stopMcspSync(System.currentTimeMillis()))
+        }
+    }
+
+    fun dismissMcspSync() {
+        sessionHandler.post {
+            executeOnWorker(requireSession().dismissMcspSync())
+        }
+    }
+
+    fun resetMcspCursor(peerKeyHex: String? = null) {
+        sessionHandler.post {
+            executeOnWorker(requireSession().resetMcspCursor(peerKeyHex))
+        }
+    }
+
     fun clearConsole(publicKeyHex: String) {
         sessionHandler.post {
             executeOnWorker(requireSession().clearConsole(publicKeyHex))

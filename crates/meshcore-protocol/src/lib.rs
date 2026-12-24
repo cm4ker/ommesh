@@ -14,6 +14,7 @@ pub mod group;
 pub mod identity;
 pub mod lpp;
 pub mod mcrs;
+pub mod mcsp;
 pub mod packet;
 pub mod peer;
 pub mod push;

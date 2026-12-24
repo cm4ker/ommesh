@@ -31,10 +31,19 @@ import {
 import { normalizeLppReadings } from "./protocol/lpp.js";
 import {
   McrsSub,
+  decodeMcepMcspDecryptDmReply,
+  decodeMcepMcspLiveHashesReply,
+  decodeMcepMcspSendReply,
+  encodeMcepMcspDecryptDmChunks,
+  encodeMcepMcspLiveHashesReq,
+  encodeMcepMcspSendReq,
   encodeSendPeerDataBody,
   readMcrsInfo,
   readPeerDataFrame,
   readPeerDataSent,
+  type McepMcspDecryptDmReply,
+  type McepMcspLiveHashesReply,
+  type McepMcspSendReply,
   type McrsInfo,
   type PeerDataFrame,
   type PeerDataSent,
@@ -1033,6 +1042,46 @@ export class MeshCoreClient {
     const reply = await this.mcrs(McrsSub.SyncPeerData);
     if (reply.length <= 1) return null;
     return readPeerDataFrame(reply);
+  }
+
+  /** Sends an MCSP v2.3 request (`0x0A`/`0x0C`) through the thin Companion MCEP `0x0B` proxy (`OP 0x01`). */
+  async mcspSendReq(
+    peerPub32: Uint8Array,
+    useAnon: boolean,
+    forceFlood: boolean,
+    mcspPlain: Uint8Array,
+  ): Promise<McepMcspSendReply> {
+    const body = encodeMcepMcspSendReq(peerPub32, useAnon, forceFlood, mcspPlain);
+    const reply = await this.mcrs(McrsSub.Mcsp, body);
+    const parsed = decodeMcepMcspSendReply(reply);
+    if (!parsed) throw new Error("mcspSendReq: malformed or failed reply");
+    return parsed;
+  }
+
+  /** Read-only DM decryption via Companion MCEP `0x0B` (`OP 0x02`), auto-splitting >171 B payloads into 2 chunks. */
+  async mcspDecryptDm(rawDm: Uint8Array): Promise<McepMcspDecryptDmReply> {
+    const chunks = encodeMcepMcspDecryptDmChunks(rawDm);
+    let last: McepMcspDecryptDmReply | null = null;
+    for (let i = 0; i < chunks.length; i++) {
+      const reply = await this.mcrs(McrsSub.Mcsp, chunks[i]!);
+      const parsed = decodeMcepMcspDecryptDmReply(reply);
+      if (!parsed) throw new Error("mcspDecryptDm: malformed reply");
+      last = parsed;
+      if (i < chunks.length - 1 && parsed.kind !== "needMore") {
+        return parsed;
+      }
+    }
+    if (!last) throw new Error("mcspDecryptDm: empty chunks");
+    return last;
+  }
+
+  /** Drains Companion's live/own `pkt_hash5` ring (`OP 0x03 LIVE_HASHES`) since `sinceSeq`. */
+  async mcspGetLiveHashes(sinceSeq: number): Promise<McepMcspLiveHashesReply> {
+    const body = encodeMcepMcspLiveHashesReq(sinceSeq);
+    const reply = await this.mcrs(McrsSub.Mcsp, body);
+    const parsed = decodeMcepMcspLiveHashesReply(reply);
+    if (!parsed) throw new Error("mcspGetLiveHashes: malformed reply");
+    return parsed;
   }
 
   setAutoAddConfig(config: number, maxHops?: number): Promise<void> {

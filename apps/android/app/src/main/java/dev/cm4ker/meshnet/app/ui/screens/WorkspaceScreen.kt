@@ -1041,6 +1041,7 @@ fun WorkspaceScreen(
                 onShareContactOverRadio = { onShareContactOverRadio(contact.publicKey) },
                 onSendCli = { cmd -> onSendCli(contact.publicKey, cmd) },
                 onRunOwnCli = controller?.let { c -> { cmd -> c.runOwnCli(cmd) } },
+                onStartMcspSync = controller?.let { c -> { pk, mode, age -> c.startMcspSync(pk, mode, age) } },
                 onOpenConsole = {
                     openConsoleKey = contact.publicKey
                     openNodeSubPage = NodeSubPageKind.CONSOLE
@@ -1438,7 +1439,10 @@ fun WorkspaceScreen(
                 if (radioSlots.size >= 2) onQuickSwitchRadio()
                 else radioSwitcherOpen = true
             },
-            onRunOwnCli = controller?.let { c -> { cmd -> c.runOwnCli(cmd) } }
+            onRunOwnCli = controller?.let { c -> { cmd -> c.runOwnCli(cmd) } },
+            onStartMcspSync = controller?.let { c -> { pk, mode, age -> c.startMcspSync(pk, mode, age) } },
+            onStopMcspSync = controller?.let { c -> { c.stopMcspSync() } },
+            onDismissMcspSync = controller?.let { c -> { c.dismissMcspSync() } }
         )
     }
 

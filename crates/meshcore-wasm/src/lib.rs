@@ -11,8 +11,8 @@ pub use session::*;
 
 use meshcore_protocol::{
     airtime::{self, AirtimeRadio, ReplySize, ReplyWay},
-    alerts, bytes, codes, frames, framing, group, identity, lpp, mcrs, packet, peer, push, reaction,
-    region,
+    alerts, bytes, codes, frames, framing, group, identity, lpp, mcrs, mcsp, packet, peer, push,
+    reaction, region,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -186,6 +186,14 @@ pub fn group_data_payload(secret: &[u8], data_type: u16, data: &[u8]) -> Vec<u8>
 #[wasm_bindgen(js_name = heardGroupTextPayload)]
 pub fn heard_group_text_payload(secret: &[u8], timestamp: u32, txt_type: u8, text: &str) -> Vec<u8> {
     group::heard_group_text_payload(secret, timestamp, txt_type, text)
+}
+
+#[wasm_bindgen(js_name = decryptGroupTextPayload)]
+pub fn decrypt_group_text_payload(secret: &[u8], raw: &[u8]) -> Result<JsValue, JsError> {
+    match group::decrypt_group_text_payload(secret, raw) {
+        Some(dec) => to_js(&dec),
+        None => Ok(JsValue::NULL),
+    }
 }
 
 #[wasm_bindgen(js_name = relaysAudible)]
@@ -509,6 +517,109 @@ pub fn parse_spooler_acl(raw: &str) -> Result<JsValue, JsError> {
 pub fn parse_catchup_status(raw: &str) -> Result<JsValue, JsError> {
     match mcrs::parse_catchup_status(raw) {
         Some(st) => to_js(&st),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = mcspPktHash5Hex)]
+pub fn mcsp_pkt_hash5_hex(ptype: u8, raw: &[u8]) -> String {
+    mcsp::mcsp_pkt_hash5_hex(ptype, raw)
+}
+
+#[wasm_bindgen(js_name = mcspGroupMsgHashes5Hex)]
+pub fn mcsp_group_msg_hashes5_hex(
+    secret: &[u8],
+    timestamp: u32,
+    sender_name: Option<String>,
+    text: &str,
+) -> Result<JsValue, JsError> {
+    to_js(&mcsp::mcsp_group_msg_hashes5_hex(
+        secret,
+        timestamp,
+        sender_name.as_deref(),
+        text,
+    ))
+}
+
+#[wasm_bindgen(js_name = encodeMcspReqPage)]
+pub fn encode_mcsp_req_page(input: JsValue) -> Result<Vec<u8>, JsError> {
+    let req: mcsp::McspReqPageInput = from_js(input)?;
+    mcsp::encode_mcsp_req_page(&req).map_err(err)
+}
+
+#[wasm_bindgen(js_name = encodeMcspPageAck)]
+pub fn encode_mcsp_page_ack(
+    req_tag: u32,
+    flags: u8,
+    reason: u8,
+    sess_id: u16,
+    page_seq: u16,
+    acked_seq: u32,
+) -> Vec<u8> {
+    mcsp::encode_mcsp_page_ack(req_tag, flags, reason, sess_id, page_seq, acked_seq)
+}
+
+#[wasm_bindgen(js_name = decodeMcspRespPage)]
+pub fn decode_mcsp_resp_page(
+    plain: &[u8],
+    req_after_seq: u32,
+    is_reverse: bool,
+) -> Result<JsValue, JsError> {
+    match mcsp::decode_mcsp_resp_page(plain, req_after_seq, is_reverse) {
+        Some(resp) => to_js(&resp),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = encodeMcepMcspSendReq)]
+pub fn encode_mcep_mcsp_send_req(
+    peer_pub32: &[u8],
+    use_anon: bool,
+    force_flood: bool,
+    mcsp_plain: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    mcsp::encode_mcep_mcsp_send_req(peer_pub32, use_anon, force_flood, mcsp_plain).map_err(err)
+}
+
+#[wasm_bindgen(js_name = decodeMcepMcspSendReply)]
+pub fn decode_mcep_mcsp_send_reply(reply: &[u8]) -> Result<JsValue, JsError> {
+    match mcsp::decode_mcep_mcsp_send_reply(reply) {
+        Some(r) => to_js(&r),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = encodeMcepMcspDecryptDmChunks)]
+pub fn encode_mcep_mcsp_decrypt_dm_chunks(raw_dm: &[u8]) -> Result<JsValue, JsError> {
+    let chunks = mcsp::encode_mcep_mcsp_decrypt_dm_chunks(raw_dm).map_err(err)?;
+    to_js(&chunks)
+}
+
+#[wasm_bindgen(js_name = decodeMcepMcspDecryptDmReply)]
+pub fn decode_mcep_mcsp_decrypt_dm_reply(reply: &[u8]) -> Result<JsValue, JsError> {
+    match mcsp::decode_mcep_mcsp_decrypt_dm_reply(reply) {
+        Some(r) => to_js(&r),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = encodeMcepMcspLiveHashesReq)]
+pub fn encode_mcep_mcsp_live_hashes_req(since_seq: u32) -> Vec<u8> {
+    mcsp::encode_mcep_mcsp_live_hashes_req(since_seq)
+}
+
+#[wasm_bindgen(js_name = decodeMcepMcspLiveHashesReply)]
+pub fn decode_mcep_mcsp_live_hashes_reply(reply: &[u8]) -> Result<JsValue, JsError> {
+    match mcsp::decode_mcep_mcsp_live_hashes_reply(reply) {
+        Some(r) => to_js(&r),
+        None => Ok(JsValue::NULL),
+    }
+}
+
+#[wasm_bindgen(js_name = decodeMcepMcspPush)]
+pub fn decode_mcep_mcsp_push(payload: &[u8]) -> Result<JsValue, JsError> {
+    match mcsp::decode_mcep_mcsp_push(payload) {
+        Some(p) => to_js(&p),
         None => Ok(JsValue::NULL),
     }
 }

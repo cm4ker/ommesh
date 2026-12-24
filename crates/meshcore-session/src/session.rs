@@ -74,6 +74,10 @@ use crate::routing_engine::{
 mod companion_alerts;
 pub use companion_alerts::AlertStatus;
 
+#[path = "mcsp_sync.rs"]
+mod mcsp_sync;
+pub use mcsp_sync::{McspPersistedState, McspSpoolerCursor, McspSyncStatus};
+
 pub fn contact_conversation(key_hex: &str) -> String {
     format!("c:{}", key_hex.to_ascii_lowercase())
 }
@@ -606,6 +610,10 @@ pub struct RegionSurveySnapshot {
 pub struct MetaSnapshot {
     #[serde(default, skip_deserializing)]
     pub alerts: AlertStatus,
+    #[serde(default, skip_deserializing)]
+    pub mcsp_sync: McspSyncStatus,
+    #[serde(default)]
+    pub mcsp_state: McspPersistedState,
     /// Live response generations, not saved acknowledgements or device capabilities.
     #[serde(default, skip_deserializing)]
     pub radio_self_reads: u64,
@@ -721,6 +729,8 @@ impl Default for MetaSnapshot {
     fn default() -> Self {
         Self {
             alerts: Default::default(),
+            mcsp_sync: Default::default(),
+            mcsp_state: Default::default(),
             radio_self_reads: 0,
             radio_device_reads: 0,
             status: SessionStatus::Disconnected,
@@ -1343,6 +1353,9 @@ enum PendingOp {
         peer_prefix: String,
         attempt: u8,
     },
+    McspLiveHashes { for_sync: bool },
+    McspSendReq { seq_gen: u32, is_ack: bool },
+    McspDecryptDm { seq_gen: u32 },
     ResyncDevice,
     ResyncSelf,
     ResyncClock,
@@ -1465,6 +1478,8 @@ enum TimerTarget {
     ReactionSilence { conversation: String, message_id: String, emoji: String },
     ReadMark { conversation: String },
     EchoShare { conversation: String, message_id: String },
+    McspRespTimeout { seq_gen: u32, req_tag: u32 },
+    McspRetryBackoff { seq_gen: u32 },
 }
 
 const KEEP_VERSION: u8 = 2;
@@ -1610,6 +1625,10 @@ fn claim_ack(owners: &mut AckOwners, tag: u32, active_peer_matches: usize) -> Ac
 
 pub struct MeshSession {
     alerts: AlertStatus,
+    mcsp_sync: McspSyncStatus,
+    mcsp_state: McspPersistedState,
+    active_mcsp: Option<mcsp_sync::ActiveMcspSync>,
+    mcsp_gen: u32,
     radio_self_reads: u64,
     radio_device_reads: u64,
     app_name: String,
@@ -1742,6 +1761,10 @@ impl MeshSession {
     pub fn new(app_name: impl Into<String>) -> Self {
         Self {
             alerts: Default::default(),
+            mcsp_sync: Default::default(),
+            mcsp_state: Default::default(),
+            active_mcsp: None,
+            mcsp_gen: 0,
             radio_self_reads: 0,
             radio_device_reads: 0,
             app_name: app_name.into(),
@@ -1876,6 +1899,7 @@ impl MeshSession {
         meta: MetaSnapshot,
         messages: BTreeMap<String, Vec<MessageRecord>>,
     ) {
+        let mcsp_state = meta.mcsp_state.clone();
         self.restore(SessionSnapshot {
             status: meta.status,
             self_info: meta.self_info,
@@ -1937,6 +1961,7 @@ impl MeshSession {
             contacts_cursor: meta.contacts_cursor,
             peer: None,
         });
+        self.mcsp_state = mcsp_state;
     }
 
     pub fn restore(&mut self, snapshot: SessionSnapshot) {
@@ -2140,6 +2165,8 @@ impl MeshSession {
         let (unread_reaction_counts, unread_reaction_msg_ids) = self.compute_unread_reactions();
         MetaSnapshot {
             alerts: self.alerts.clone(),
+            mcsp_sync: self.mcsp_sync.clone(),
+            mcsp_state: self.mcsp_state.clone(),
             radio_self_reads: self.radio_self_reads,
             radio_device_reads: self.radio_device_reads,
             status: self.status,
@@ -2282,6 +2309,7 @@ impl MeshSession {
         self.remote_timer_id = None;
         self.mcrs = None;
         self.alerts = Default::default();
+        self.mcsp_on_disconnect(now_ms, &mut out);
         self.flood_region_loaded = false;
         self.cleared_temp_flood_scope = false;
         self.active_region_survey = None;
@@ -2410,6 +2438,7 @@ impl MeshSession {
         self.remote_timer_id = None;
         self.mcrs = None;
         self.alerts = Default::default();
+        self.mcsp_on_disconnect(now_ms, &mut out);
         self.flood_region_loaded = false;
         self.cleared_temp_flood_scope = false;
         self.active_region_survey = None;
@@ -2522,6 +2551,9 @@ impl MeshSession {
         self.device_info = None;
         self.mcrs = None;
         self.alerts = Default::default();
+        self.mcsp_sync = Default::default();
+        self.mcsp_state = Default::default();
+        self.active_mcsp = None;
         self.battery = None;
         self.contacts.clear();
         self.channels.clear();
@@ -2884,6 +2916,12 @@ impl MeshSession {
                     self.echo_share_timers.remove(&message_id);
                     self.tell_echoes(&conversation, &message_id, now_ms, &mut out);
                 }
+            }
+            TimerTarget::McspRespTimeout { seq_gen, req_tag } => {
+                self.on_mcsp_resp_timeout(seq_gen, req_tag, now_ms, &mut out);
+            }
+            TimerTarget::McspRetryBackoff { seq_gen } => {
+                self.on_mcsp_retry_backoff(seq_gen, now_ms, &mut out);
             }
         }
         out
@@ -9146,6 +9184,11 @@ impl MeshSession {
                 if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
                     if let Some(info) = read_mcrs_info(&payload) {
                         let supports_pd = has_mcrs_cap(Some(&info), CAP_PEER_DATA);
+                        let supports_mcsp = meshcore_protocol::mcrs::has_feature(
+                            Some(&info),
+                            meshcore_protocol::mcrs::FEAT_SPOOLER_CLIENT,
+                            2,
+                        );
                         self.alerts_discovered(Some(&info));
                         self.mcrs = Some(info);
                         if supports_pd {
@@ -9155,11 +9198,32 @@ impl MeshSession {
                                 self.enqueue_sync_peer_data(now_ms, out);
                             }
                         }
+                        if supports_mcsp {
+                            self.enqueue_mcsp_live_hashes(false, now_ms, out);
+                        }
                         return (true, true);
                     }
                 }
                 self.alerts_discovery_failed();
                 (true, false)
+            }
+            PendingOp::McspLiveHashes { for_sync } => {
+                if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
+                    return self.on_mcsp_live_hashes_reply(for_sync, &payload, now_ms, out);
+                }
+                self.on_mcsp_live_hashes_failed(for_sync, "Empty LIVE_HASHES reply", now_ms, out)
+            }
+            PendingOp::McspSendReq { seq_gen, is_ack } => {
+                if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
+                    return self.on_mcsp_send_req_reply(seq_gen, is_ack, &payload, now_ms, out);
+                }
+                self.on_mcsp_send_req_failed(seq_gen, is_ack, "Empty SEND_REQ reply", now_ms, out)
+            }
+            PendingOp::McspDecryptDm { seq_gen } => {
+                if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
+                    return self.on_mcsp_decrypt_dm_reply(seq_gen, &payload, now_ms, out);
+                }
+                self.on_mcsp_decrypt_dm_failed(seq_gen, now_ms, out)
             }
             PendingOp::SyncPeerData => {
                 if let Some(Frame::Mcrs { payload, .. }) = frames.into_iter().next() {
@@ -9734,6 +9798,15 @@ impl MeshSession {
                 (false, false)
             }
             PendingOp::GetMcrsInfo => { self.alerts_discovery_failed(); (true,false) },
+            PendingOp::McspLiveHashes { for_sync } => {
+                self.on_mcsp_live_hashes_failed(for_sync, &msg, now_ms, out)
+            }
+            PendingOp::McspSendReq { seq_gen, is_ack } => {
+                self.on_mcsp_send_req_failed(seq_gen, is_ack, &msg, now_ms, out)
+            }
+            PendingOp::McspDecryptDm { seq_gen } => {
+                self.on_mcsp_decrypt_dm_failed(seq_gen, now_ms, out)
+            }
             PendingOp::GetDefaultFloodScope => {
                 self.flood_region = None;
                 self.flood_region_loaded = false;
@@ -10680,6 +10753,11 @@ impl MeshSession {
                     }
                 }
                 (false, false)
+            }
+            Frame::McrsPush { sub, payload }
+                if sub == meshcore_protocol::mcrs::SUB_MCSP =>
+            {
+                self.on_mcsp_push(&payload, now_ms, out)
             }
             _ => (false, false),
         }

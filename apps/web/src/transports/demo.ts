@@ -28,6 +28,10 @@ import {
   McrsBoard,
   McrsRole,
   McrsSub,
+  McspFlag,
+  McspPayloadType,
+  McspStatus,
+  mcspPktHash5Hex,
   messageHash,
   PEER_HELLO,
   peerEntry,
@@ -872,7 +876,7 @@ class DemoRadio extends BaseTransport {
         const feats: [number, number][] = [
           [McepFeatureId.Screen, 1],
           [McepFeatureId.Sensors, 1],
-          ...(this.demoSpooler.enabled ? [[McepFeatureId.Spooler, 1] as [number, number]] : []),
+          ...(this.demoSpooler.enabled ? [[McepFeatureId.Spooler, 2] as [number, number]] : []),
         ];
         w.u8(McrsSub.Info).u8(MCEP_VERSION).u8(McrsBoard.HeltecV4).u8(McrsRole.Repeater).u32(1).u8(ver.length).bytes(ver).u8(feats.length);
         for (const [id, v] of feats) w.u8(id).u8(v);
@@ -1206,7 +1210,7 @@ class DemoRadio extends BaseTransport {
             [McepFeatureId.Screen, 1],
             [McepFeatureId.Sensors, 1],
             [McepFeatureId.PeerData, 1],
-            [McepFeatureId.SpoolerClient, 1],
+            [McepFeatureId.SpoolerClient, 2],
           ];
           const w = new ByteWriter()
             .u8(Resp.Mcrs)
@@ -1265,6 +1269,82 @@ class DemoRadio extends BaseTransport {
         }
         if (sub === McrsSub.SyncPeerData) {
           return [this.peerDataQueue.shift() ?? new Uint8Array([Resp.Mcrs, McrsSub.SyncPeerData])];
+        }
+        if (sub === McrsSub.Mcsp) {
+          const op = frame[2];
+          if (op === 0x03) {
+            // OP 0x03 LIVE_HASHES: empty live hash ring in demo
+            return [new ByteWriter().u8(Resp.Mcrs).u8(McrsSub.Mcsp).u8(0x03).u8(0).u32(0).u32(0).u8(0).toBytes()];
+          }
+          if (op === 0x02) {
+            // OP 0x02 DECRYPT_DM: ignored in demo (demo archive sends channel messages)
+            return [new ByteWriter().u8(Resp.Mcrs).u8(McrsSub.Mcsp).u8(0x02).u8(2).toBytes()];
+          }
+          if (op === 0x01 && frame.length >= 52) {
+            // OP 0x01 SEND_REQ: [0x70, 0x0B, 0x01, peer_pub32(32), tx_flags(1), mcsp_plain...]
+            const peerPub0 = frame[3]!;
+            const plain = frame.subarray(36);
+            const reqTag = (plain[0]! | (plain[1]! << 8) | (plain[2]! << 16) | (plain[3]! << 24)) >>> 0;
+            const mcspOp = plain[4]!;
+            if (mcspOp === 0x0a && plain.length >= 24) {
+              const flags = plain[6]!;
+              const sessId = plain[8]! | (plain[9]! << 8);
+              const pageSeq = plain[10]! | (plain[11]! << 8);
+              const afterSeq = (plain[16]! | (plain[17]! << 8) | (plain[18]! << 16) | (plain[19]! << 24)) >>> 0;
+              const chCnt = plain[21]!;
+              const hasAge = (flags & McspFlag.MaxAge) !== 0;
+              const maxAgeS = hasAge && plain.length >= 28 + chCnt
+                ? (plain[24 + chCnt]! | (plain[25 + chCnt]! << 8) | (plain[26 + chCnt]! << 16) | (plain[27 + chCnt]! << 24)) >>> 0
+                : 0;
+              const nowSec = Math.floor(Date.now() / 1000);
+              const secret = fromHex(CHANNELS[0]!);
+              this.later(450, () => {
+                void (async () => {
+                  const recs = [
+                    { seq: 1, ts: nowSec - 5 * 3600, raw: await groupTextPayload(secret, nowSec - 5 * 3600, "Bob", "Earlier morning check-in from the ridge") },
+                    { seq: 2, ts: nowSec - 900, raw: await groupTextPayload(secret, nowSec - 900, "Alice", "Missed this while offline — archive sync works!") },
+                  ];
+                  const w = new ByteWriter().u8(Push.Mcrs).u8(McrsSub.Mcsp).u8(peerPub0);
+                  w.u32(reqTag).u8(0x8a).u8(2);
+                  if ((flags & McspFlag.Reverse) !== 0 && (flags & McspFlag.IndexOnly) !== 0) {
+                    const maxIncl = afterSeq === 0 ? 2 : afterSeq - 1;
+                    const eligible = recs
+                      .filter((r) => r.seq <= maxIncl)
+                      .filter((r) => !hasAge || maxAgeS === 0 || r.ts + maxAgeS >= nowSec)
+                      .sort((a, b) => b.seq - a.seq);
+                    if (eligible.length === 0) {
+                      w.u8(McspStatus.Empty).u8(0).u16(sessId).u16(pageSeq).u32(this.demoSpooler.epoch).u32(0).u16(0);
+                    } else {
+                      const anchor = eligible[0]!.seq;
+                      const scanEnd = eligible[eligible.length - 1]!.seq;
+                      w.u8(McspStatus.IndexData).u8(eligible.length).u16(sessId).u16(pageSeq).u32(this.demoSpooler.epoch).u32(scanEnd).u16(0);
+                      w.u32(anchor).u32(eligible[0]!.ts).u32(eligible[eligible.length - 1]!.ts);
+                      let prev = anchor;
+                      for (const r of eligible) {
+                        w.u8(prev - r.seq).bytes(fromHex(mcspPktHash5Hex(McspPayloadType.GrpTxt, r.raw)));
+                        prev = r.seq;
+                      }
+                    }
+                  } else if ((flags & McspFlag.FetchList) !== 0) {
+                    const eligible = recs.filter((r) => r.seq > afterSeq);
+                    if (eligible.length === 0) {
+                      w.u8(McspStatus.Empty).u8(0).u16(sessId).u16(pageSeq).u32(this.demoSpooler.epoch).u32(afterSeq).u16(0);
+                    } else {
+                      w.u8(McspStatus.OkData).u8(eligible.length).u16(sessId).u16(pageSeq).u32(this.demoSpooler.epoch).u32(eligible[eligible.length - 1]!.seq).u16(0);
+                      for (const r of eligible) {
+                        w.u32(r.seq).u8(McspPayloadType.GrpTxt).u8(r.raw.length).bytes(r.raw);
+                      }
+                    }
+                  } else {
+                    w.u8(McspStatus.Empty).u8(0).u16(sessId).u16(pageSeq).u32(this.demoSpooler.epoch).u32(afterSeq).u16(0);
+                  }
+                  this.emitFrame(w.toBytes());
+                })();
+              });
+            }
+            return [new ByteWriter().u8(Resp.Mcrs).u8(McrsSub.Mcsp).u8(0x01).u8(0).u8(2).u32(1500).toBytes()];
+          }
+          return [new Uint8Array([Resp.Err, 6])];
         }
         return [new Uint8Array([Resp.Err, 1])];
       }

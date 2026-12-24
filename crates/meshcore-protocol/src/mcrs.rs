@@ -25,6 +25,7 @@ pub const SUB_ALERT_FOCUS: u8 = 0x07;
 
 pub const SUB_TX_QUEUE: u8 = 0x09;
 pub const SUB_TX_QUEUE_SEND: u8 = 0x0A;
+pub const SUB_MCSP: u8 = 0x0B;
 pub const TX_QUEUE_WAITING: u8 = 1;
 pub const TX_QUEUE_SENT: u8 = 2;
 pub const TX_QUEUE_EXPIRED: u8 = 3;

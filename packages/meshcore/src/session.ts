@@ -54,6 +54,7 @@ import {
 } from "./protocol/frames.js";
 import type { LppReading } from "./protocol/lpp.js";
 import {
+  decodeMcepMcspPush,
   formatCliAlertPreview,
   formatCliSetAlert,
   hasMcrsCap,
@@ -70,6 +71,10 @@ import {
   readMcrsInfo,
   type CatchupStatus,
   type CompanionAlertStatus,
+  type McepMcspDecryptDmReply,
+  type McepMcspLiveHashesReply,
+  type McepMcspPush,
+  type McepMcspSendReply,
   type McrsInfo,
   type PeerDataFrame,
 } from "./protocol/mcrs.js";
@@ -1642,6 +1647,7 @@ export class MeshSession {
   private listeners = new Set<() => void>();
   private discoveredListeners = new Set<(contact: ContactRecord) => void>();
   private receivedListeners = new Set<(message: MessageRecord) => void>();
+  private mcspPushListeners = new Set<(push: McepMcspPush) => void>();
   private client: MeshCoreClient | null = null;
   private readonly appName: string;
   private storage: SessionStorage | null;
@@ -1824,6 +1830,12 @@ export class MeshSession {
   onReceived(listener: (message: MessageRecord) => void): () => void {
     this.receivedListeners.add(listener);
     return () => this.receivedListeners.delete(listener);
+  }
+
+  /** Subscribes to raw `MCEP 0xE0 0x0B` MCSP response pushes streamed directly from Companion. */
+  subscribeMcspPush(listener: (push: McepMcspPush) => void): () => void {
+    this.mcspPushListeners.add(listener);
+    return () => this.mcspPushListeners.delete(listener);
   }
 
   /**
@@ -4243,7 +4255,9 @@ export class MeshSession {
     if (this.client !== client) return;
     if (frame.kind === "contactMessage" || frame.kind === "channelMessage" || frame.kind === "channelData") {
       this.strayReceived = this.strayReceived
-        .then(() => this.receive(frame))
+        .then(async () => {
+          await this.receive(frame);
+        })
         .catch((error: unknown) => this.log("error", `a message from another app's answer: ${(error as Error).message}`));
     }
     if (late) return;
@@ -4285,8 +4299,12 @@ export class MeshSession {
     this.set({ messages: [...this.state.messages, line] });
   }
 
-  private async receive(frame: NonNullable<Awaited<ReturnType<MeshCoreClient["syncNextMessage"]>>>): Promise<void> {
+  private async receive(
+    frame: NonNullable<Awaited<ReturnType<MeshCoreClient["syncNextMessage"]>>>,
+    receivedAtOverride?: number,
+  ): Promise<boolean> {
     const now = this.now();
+    const receivedAt = receivedAtOverride ?? now;
     let message: MessageRecord;
     if (frame.kind === "contactMessage") {
       const prefix = toHex(frame.senderPrefix);
@@ -4299,17 +4317,17 @@ export class MeshSession {
         if (contact && reaction) {
           const conversation = contactConversation(contact.key);
           await this.takeReaction({ conversation, target: toHex(reaction.target), emoji: reaction.emoji, by: contact.name, to: null, replaces: true });
-          return;
+          return false;
         }
         this.receiveCli(prefix, frame.text, frame.timestamp);
-        return;
+        return false;
       }
       if (frame.txtType === TxtType.CliCommand) {
         // Someone without the right asked this radio to run a console command (protocol 14).
         // The radio hands it up instead of running it: a quiet line in the chat, not a message.
         this.log("message", `${contact?.name ?? prefix} asked this radio to run "${frame.text}"; not run`);
         this.keepRefused(contact ? contactConversation(contact.key) : `p:${prefix}`, prefix, frame, now);
-        return;
+        return false;
       }
       if (!contact) this.queueContactsRefresh();
       // A room relays its members' posts signed with the author's key prefix.
@@ -4323,7 +4341,7 @@ export class MeshSession {
       );
       if (twin) {
         this.log("message", `another copy of a message from ${contact?.name ?? prefix}, sent again`);
-        return;
+        return false;
       }
       message = {
         id: newId(now),
@@ -4333,7 +4351,7 @@ export class MeshSession {
         sender: signer ? (author?.name ?? signer) : (contact?.name ?? null),
         senderPrefix: signer ?? prefix,
         timestamp: frame.timestamp,
-        receivedAt: now,
+        receivedAt,
         snr: frame.snr,
         hops: frame.pathLen,
         txtType: frame.txtType,
@@ -4354,7 +4372,7 @@ export class MeshSession {
       const reaction = sender ? parseTextReaction(text) : null;
       if (reaction && sender) {
         await this.takeReaction({ conversation, target: toHex(reaction.target), emoji: reaction.emoji, by: sender, to: reaction.to, replaces: false });
-        return;
+        return false;
       }
       // A phone's relay hands a message again when it was not told it was saved; the radio
       // itself never hands one up twice, as it drops a packet it has heard before. The stamp
@@ -4362,7 +4380,7 @@ export class MeshSession {
       const twin = this.state.messages.some((m) => m.timestamp === frame.timestamp && m.direction === "in" && m.conversation === conversation && m.sender === sender && m.text === text);
       if (twin) {
         this.log("message", `another copy of a message from ${sender ?? "someone"} in ${conversation}, set aside`);
-        return;
+        return false;
       }
       message = {
         id: newId(now),
@@ -4372,7 +4390,7 @@ export class MeshSession {
         sender,
         senderPrefix: null,
         timestamp: frame.timestamp,
-        receivedAt: now,
+        receivedAt,
         snr: frame.snr,
         hops: frame.pathLen,
         txtType: frame.txtType,
@@ -4394,13 +4412,17 @@ export class MeshSession {
       } else {
         this.log("channelData", `channel ${frame.channelIndex} type ${frame.dataType}: ${toHex(frame.data)}`);
       }
-      return;
+      return false;
     }
     const unread =
       this.focused === message.conversation || this.hidden(message)
         ? this.state.unread
         : { ...this.state.unread, [message.conversation]: (this.state.unread[message.conversation] ?? 0) + 1 };
-    this.set({ messages: [...this.state.messages, message], unread });
+    const nextMessages =
+      receivedAtOverride !== undefined
+        ? [...this.state.messages, message].sort((a, b) => a.receivedAt - b.receivedAt)
+        : [...this.state.messages, message];
+    this.set({ messages: nextMessages, unread });
     if (this.focused === message.conversation) this.markLater(message.conversation);
     const pending = this.pendingMarks.get(message.conversation);
     if (pending && (pending.until < now || (pending.timestamp === message.timestamp && pending.hash === textHash(message.text)))) {
@@ -4414,13 +4436,16 @@ export class MeshSession {
         console.error("received listener threw", error);
       }
     }
-    if (frame.kind === "channelMessage") {
-      void this.findChannelCopies(message.id, parseConversation(message.conversation), frame.timestamp, frame.txtType, frame.text);
-    } else if (frame.pathLen !== null && message.senderPrefix) {
-      this.findDirectCopies(message.id, toHex(frame.senderPrefix), frame.pathLen);
+    if (receivedAtOverride === undefined) {
+      if (frame.kind === "channelMessage") {
+        void this.findChannelCopies(message.id, parseConversation(message.conversation), frame.timestamp, frame.txtType, frame.text);
+      } else if (frame.pathLen !== null && message.senderPrefix) {
+        this.findDirectCopies(message.id, toHex(frame.senderPrefix), frame.pathLen);
+      }
     }
     this.adoptPendingPeerMeta(message.id);
     if (this.pendingReactions.length) await this.adoptReactions(message);
+    return true;
   }
 
   // ---- read marks ----
@@ -6710,6 +6735,73 @@ export class MeshSession {
     return parseCatchupStatus(reply);
   }
 
+  /** Sends an MCSP v2.3 frame (`0x0A`/`0x0C`) through the Companion MCEP `0x0B` proxy (`OP 0x01`). */
+  async mcspSendReq(
+    peerPub32: Uint8Array,
+    useAnon: boolean,
+    forceFlood: boolean,
+    mcspPlain: Uint8Array,
+  ): Promise<McepMcspSendReply> {
+    return this.need().mcspSendReq(peerPub32, useAnon, forceFlood, mcspPlain);
+  }
+
+  /** Read-only DM decrypt through Companion MCEP `0x0B` (`OP 0x02`). */
+  async mcspDecryptDm(rawDm: Uint8Array): Promise<McepMcspDecryptDmReply> {
+    return this.need().mcspDecryptDm(rawDm);
+  }
+
+  /** Drains Companion's live/own `pkt_hash5` ring (`OP 0x03 LIVE_HASHES`). */
+  async mcspGetLiveHashes(sinceSeq: number): Promise<McepMcspLiveHashesReply> {
+    return this.need().mcspGetLiveHashes(sinceSeq);
+  }
+
+  /** Directly ingests an archived channel message decrypted in the App (bypassing Companion `msgq`). */
+  async ingestArchivedChannelMessage(
+    channelIndex: number,
+    timestamp: number,
+    txtType: number,
+    text: string,
+  ): Promise<boolean> {
+    const now = this.now();
+    const nowSec = Math.floor(now / 1000);
+    const receivedAt =
+      timestamp >= 1_700_000_000 && timestamp <= nowSec + 600
+        ? Math.min(now, timestamp * 1000)
+        : now;
+    return this.receive(
+      { kind: "channelMessage", channelIndex, pathLen: null, txtType, timestamp, snr: null, text },
+      receivedAt,
+    );
+  }
+
+  /** Directly ingests an archived DM decrypted via Companion `OP 0x02 DECRYPT_DM` (bypassing `msgq`). */
+  async ingestArchivedDirectMessage(
+    senderPrefixHex: string,
+    txtType: number,
+    timestamp: number,
+    text: string,
+  ): Promise<boolean> {
+    const now = this.now();
+    const nowSec = Math.floor(now / 1000);
+    const receivedAt =
+      timestamp >= 1_700_000_000 && timestamp <= nowSec + 600
+        ? Math.min(now, timestamp * 1000)
+        : now;
+    return this.receive(
+      {
+        kind: "contactMessage",
+        senderPrefix: fromHex(senderPrefixHex),
+        pathLen: null,
+        txtType,
+        timestamp,
+        snr: null,
+        signerPrefix: null,
+        text,
+      },
+      receivedAt,
+    );
+  }
+
   /** Reports focused private chat pubkey (or null) over BLE MCEP `0x70 0x07` to mute active-chat beeps. */
   async setCompanionAlertFocus(publicKeyHex: string | null): Promise<void> {
     if (!this.client || this.state.link?.kind !== "ble") return;
@@ -7701,6 +7793,17 @@ export class MeshSession {
       case "mcrsPush":
         if (frame.sub === McrsSub.PeerDataWaiting && this.isReady) {
           void this.syncPeerData();
+        } else if (frame.sub === McrsSub.Mcsp) {
+          const push = decodeMcepMcspPush(frame.payload);
+          if (push) {
+            for (const listener of this.mcspPushListeners) {
+              try {
+                listener(push);
+              } catch (error) {
+                console.error("mcsp push listener threw", error);
+              }
+            }
+          }
         }
         return;
       case "mirror": {

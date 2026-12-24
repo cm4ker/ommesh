@@ -241,6 +241,7 @@ fun NodeProfileScreen(
     onShareContactOverRadio: (() -> Unit)? = null,
     onSendCli: ((String) -> Unit)? = null,
     onRunOwnCli: ((String) -> Unit)? = null,
+    onStartMcspSync: ((String, String, Int) -> Unit)? = null,
     onOpenConsole: (() -> Unit)? = null,
     onResetPath: () -> Unit,
     onRemoveContact: () -> Unit,
@@ -533,8 +534,12 @@ fun NodeProfileScreen(
                             primary = true,
                             enabled = online,
                             onClick = {
-                                onRunOwnCli?.invoke("catchup ${contact.publicKey.take(12)}")
-                                onRunOwnCli?.invoke("catchup status")
+                                if (snapshot?.mcrs?.supportsSpoolerDirect == true && onStartMcspSync != null) {
+                                    onStartMcspSync(contact.publicKey, "auto", 0)
+                                } else {
+                                    onRunOwnCli?.invoke("catchup ${contact.publicKey.take(12)}")
+                                    onRunOwnCli?.invoke("catchup status")
+                                }
                                 showToast(OmmeshI18n.t("mesh.profile.catchupStarted", "name" to displayName, lang = lang))
                             }
                         )
@@ -731,6 +736,7 @@ fun NodeProfileScreen(
                         signedIn = signedIn,
                         onSendCli = onSendCli,
                         onRunOwnCli = onRunOwnCli,
+                        onStartMcspSync = onStartMcspSync,
                         onToast = { showToast(it) }
                     )
                 }

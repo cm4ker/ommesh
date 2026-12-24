@@ -1865,6 +1865,40 @@ impl Session {
         inner.apply(effects, now_ms)
     }
 
+    pub fn start_mcsp_sync(
+        &self,
+        peer_key_hex: String,
+        mode: String,
+        max_age_s: u32,
+        now_ms: i64,
+    ) -> Vec<SessionAction> {
+        let mut inner = self.lock();
+        let effects = inner
+            .session
+            .start_mcsp_sync(&peer_key_hex, &mode, max_age_s, now_ms);
+        inner.apply(effects, now_ms)
+    }
+
+    pub fn stop_mcsp_sync(&self, now_ms: i64) -> Vec<SessionAction> {
+        let mut inner = self.lock();
+        let effects = inner.session.stop_mcsp_sync(now_ms);
+        inner.apply(effects, now_ms)
+    }
+
+    pub fn dismiss_mcsp_sync(&self) -> Vec<SessionAction> {
+        let mut inner = self.lock();
+        let effects = inner.session.dismiss_mcsp_sync();
+        inner.apply(effects, 0)
+    }
+
+    pub fn reset_mcsp_cursor(&self, peer_key_hex: Option<String>) -> Vec<SessionAction> {
+        let mut inner = self.lock();
+        let effects = inner
+            .session
+            .reset_mcsp_cursor(peer_key_hex.as_deref());
+        inner.apply(effects, 0)
+    }
+
     pub fn clear_console(&self, public_key_hex: String) -> Vec<SessionAction> {
         let mut inner = self.lock();
         let effects = inner.session.clear_console(&public_key_hex);

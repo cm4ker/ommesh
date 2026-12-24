@@ -704,6 +704,113 @@ data class CatchupStatusRecord(
     val atMs: Long = 0L
 )
 
+@Immutable
+data class McspSpoolerCursorRecord(
+    val epochId: Long = 0L,
+    val covered: List<Pair<Long, Long>> = emptyList(),
+    val oldestTs: Long? = null,
+    val newestTs: Long? = null,
+    val hasOlder: Boolean = false,
+    val lastSyncAt: Long = 0L
+) {
+    companion object {
+        fun parse(obj: JSONObject?): McspSpoolerCursorRecord {
+            if (obj == null) return McspSpoolerCursorRecord()
+            val cov = mutableListOf<Pair<Long, Long>>()
+            val arr = obj.optJSONArray("covered")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.optJSONArray(i) ?: continue
+                    if (pair.length() >= 2) {
+                        cov.add(pair.optLong(0) to pair.optLong(1))
+                    }
+                }
+            }
+            return McspSpoolerCursorRecord(
+                epochId = obj.optLong("epochId", 0L),
+                covered = cov,
+                oldestTs = if (obj.has("oldestTs") && !obj.isNull("oldestTs")) obj.optLong("oldestTs") else null,
+                newestTs = if (obj.has("newestTs") && !obj.isNull("newestTs")) obj.optLong("newestTs") else null,
+                hasOlder = obj.optBoolean("hasOlder", false),
+                lastSyncAt = obj.optLong("lastSyncAt", 0L)
+            )
+        }
+    }
+}
+
+@Immutable
+data class McspPersistedStateRecord(
+    val liveHashSeq: Long = 0L,
+    val knownHashesCount: Int = 0,
+    val spoolers: Map<String, McspSpoolerCursorRecord> = emptyMap()
+) {
+    companion object {
+        fun parse(obj: JSONObject?): McspPersistedStateRecord {
+            if (obj == null) return McspPersistedStateRecord()
+            val spoolers = mutableMapOf<String, McspSpoolerCursorRecord>()
+            val spObj = obj.optJSONObject("spoolers")
+            if (spObj != null) {
+                val keys = spObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    spoolers[k.lowercase(java.util.Locale.ROOT)] = McspSpoolerCursorRecord.parse(spObj.optJSONObject(k))
+                }
+            }
+            return McspPersistedStateRecord(
+                liveHashSeq = obj.optLong("liveHashSeq", 0L),
+                knownHashesCount = obj.optJSONArray("knownHashes")?.length() ?: 0,
+                spoolers = spoolers
+            )
+        }
+    }
+}
+
+@Immutable
+data class McspSyncStatusRecord(
+    val active: Boolean = false,
+    val peerKey: String? = null,
+    val peerName: String = "",
+    val phase: String = "",
+    val pages: Int = 0,
+    val scannedItems: Int = 0,
+    val missingTotal: Int = 0,
+    val fetchedItems: Int = 0,
+    val ingestedCount: Int = 0,
+    val skippedKnown: Int = 0,
+    val oldestTs: Long? = null,
+    val newestTs: Long? = null,
+    val historyGap: Boolean = false,
+    val hasOlder: Boolean = false,
+    val proto: String = "",
+    val finishedAt: Long? = null,
+    val error: String? = null
+) {
+    companion object {
+        fun parse(obj: JSONObject?): McspSyncStatusRecord {
+            if (obj == null) return McspSyncStatusRecord()
+            return McspSyncStatusRecord(
+                active = obj.optBoolean("active", false),
+                peerKey = obj.optString("peerKey", "").takeIf { it.isNotEmpty() && !obj.isNull("peerKey") },
+                peerName = obj.optString("peerName", ""),
+                phase = obj.optString("phase", ""),
+                pages = obj.optInt("pages", 0),
+                scannedItems = obj.optInt("scannedItems", 0),
+                missingTotal = obj.optInt("missingTotal", 0),
+                fetchedItems = obj.optInt("fetchedItems", 0),
+                ingestedCount = obj.optInt("ingestedCount", 0),
+                skippedKnown = obj.optInt("skippedKnown", 0),
+                oldestTs = if (obj.has("oldestTs") && !obj.isNull("oldestTs")) obj.optLong("oldestTs") else null,
+                newestTs = if (obj.has("newestTs") && !obj.isNull("newestTs")) obj.optLong("newestTs") else null,
+                historyGap = obj.optBoolean("historyGap", false),
+                hasOlder = obj.optBoolean("hasOlder", false),
+                proto = obj.optString("proto", ""),
+                finishedAt = if (obj.has("finishedAt") && !obj.isNull("finishedAt")) obj.optLong("finishedAt") else null,
+                error = obj.optString("error", "").takeIf { it.isNotEmpty() && !obj.isNull("error") }
+            )
+        }
+    }
+}
+
 object SpoolerParsers {
     private fun stripPrompt(raw: String): String {
         val t = raw.trim()
@@ -869,6 +976,7 @@ data class McrsInfo(
         (featureVersion(id) ?: 0) >= minVersion
 
     val supportsPeerData: Boolean get() = hasFeature(McepFeatures.PEER_DATA, 1)
+    val supportsSpoolerDirect: Boolean get() = hasFeature(McepFeatures.SPOOLER_CLIENT, 2)
 }
 
 /**
@@ -1215,6 +1323,8 @@ data class SessionSnapshot(
     val deviceInfo: DeviceInfo? = null,
     val mcrs: McrsInfo? = null,
     val companionAlerts: CompanionAlerts = CompanionAlerts(),
+    val mcspSync: McspSyncStatusRecord = McspSyncStatusRecord(),
+    val mcspState: McspPersistedStateRecord = McspPersistedStateRecord(),
     val battery: BatteryInfo? = null,
     val contacts: List<ContactRecord> = emptyList(),
     val channels: List<ChannelRecord> = emptyList(),
@@ -2186,6 +2296,8 @@ data class SessionSnapshot(
                 deviceInfo = deviceInfo,
                 mcrs = mcrs,
                 companionAlerts = CompanionAlerts.parse(root.optJSONObject("alerts")),
+                mcspSync = McspSyncStatusRecord.parse(root.optJSONObject("mcspSync")),
+                mcspState = McspPersistedStateRecord.parse(root.optJSONObject("mcspState")),
                 battery = battery,
                 contacts = contacts,
                 channels = channels,

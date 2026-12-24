@@ -3520,6 +3520,9 @@ private fun androidx.compose.foundation.layout.BoxScope.MeshProfilePullSheet(
                 },
                 onRunOwnCli = controller?.let { ctrl ->
                     { cmd -> ctrl.runOwnCli(cmd) }
+                },
+                onStartMcspSync = controller?.let { ctrl ->
+                    { pk, mode, age -> ctrl.startMcspSync(pk, mode, age) }
                 }
             )
         }

@@ -442,7 +442,10 @@ fun ChatsScreen(
     reconnecting: Boolean = false,
     onRadioTagClick: (() -> Unit)? = null,
     onRadioTagLongClick: (() -> Unit)? = null,
-    onRunOwnCli: ((String) -> Unit)? = null
+    onRunOwnCli: ((String) -> Unit)? = null,
+    onStartMcspSync: ((String, String, Int) -> Unit)? = null,
+    onStopMcspSync: (() -> Unit)? = null,
+    onDismissMcspSync: (() -> Unit)? = null
 ) {
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
@@ -651,7 +654,9 @@ fun ChatsScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (snapshot.mcrs?.hasFeature(dev.cm4ker.meshnet.app.model.McepFeatures.SPOOLER_CLIENT, 1) == true && onRunOwnCli != null) {
+                val canSpoolerBtn = snapshot.mcrs?.hasFeature(dev.cm4ker.meshnet.app.model.McepFeatures.SPOOLER_CLIENT, 1) == true &&
+                    (onStartMcspSync != null || onRunOwnCli != null)
+                if (canSpoolerBtn) {
                     OmmeshIconButton(
                         onClick = { catchupSheetOpen = true },
                         enabled = snapshot.status == SessionStatus.READY
@@ -739,14 +744,24 @@ fun ChatsScreen(
                     closeLabel = i18n("common.close")
                 )
             }
-            CatchUpStripAndroid(snapshot = snapshot, onRunOwnCli = onRunOwnCli)
-            if (catchupSheetOpen && onRunOwnCli != null) {
+            CatchUpStripAndroid(
+                snapshot = snapshot,
+                onRunOwnCli = onRunOwnCli,
+                onStartMcspSync = onStartMcspSync,
+                onStopMcspSync = onStopMcspSync,
+                onDismissMcspSync = onDismissMcspSync
+            )
+            if (catchupSheetOpen && (onStartMcspSync != null || onRunOwnCli != null)) {
                 CatchUpPickerSheet(
                     snapshot = snapshot,
                     onDismiss = { catchupSheetOpen = false },
-                    onPick = { rep ->
-                        onRunOwnCli("catchup ${rep.publicKey.take(12)}")
-                        onRunOwnCli("catchup status")
+                    onPick = { rep, win ->
+                        if (snapshot.mcrs?.supportsSpoolerDirect == true && onStartMcspSync != null) {
+                            onStartMcspSync(rep.publicKey, win.mode, win.maxAgeS)
+                        } else if (onRunOwnCli != null) {
+                            onRunOwnCli("catchup ${rep.publicKey.take(12)}")
+                            onRunOwnCli("catchup status")
+                        }
                         toastMsg = OmmeshI18n.t("mesh.profile.catchupStarted", "name" to rep.name.ifBlank { rep.publicKey.take(12) }, lang = lang)
                     }
                 )

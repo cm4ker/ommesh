@@ -31,6 +31,7 @@ export const McrsSub = {
   AlertFocus: 0x07,
   TxQueue: 0x09,
   TxQueueSend: 0x0a,
+  Mcsp: 0x0b,
 } as const;
 
 export const McepFeatureId = {
@@ -240,8 +241,18 @@ export function hasSpoolerFeature(info: McrsInfo | null | undefined): boolean {
   return hasMcepFeature(info, McepFeatureId.Spooler, 1);
 }
 
+/** Repeater supports MCSP v2.3 (`REVERSE` + `MAX_AGE` + timestamps). */
+export function hasSpoolerV23Feature(info: McrsInfo | null | undefined): boolean {
+  return hasMcepFeature(info, McepFeatureId.Spooler, 2);
+}
+
 export function hasSpoolerClientFeature(info: McrsInfo | null | undefined): boolean {
   return hasMcepFeature(info, McepFeatureId.SpoolerClient, 1);
+}
+
+/** Companion supports MCEP `0x0B` direct-to-App MCSP v2.3 proxy (`SpoolerClient >= 2`). */
+export function hasSpoolerDirectFeature(info: McrsInfo | null | undefined): boolean {
+  return hasMcepFeature(info, McepFeatureId.SpoolerClient, 2);
 }
 
 export function parseSpoolerStats(raw: string): SpoolerStats | null {
@@ -290,4 +301,231 @@ export function readPeerDataFrame(data: Uint8Array): PeerDataFrame | null {
     senderPrefix: raw.senderPrefix instanceof Uint8Array ? raw.senderPrefix : new Uint8Array(raw.senderPrefix as unknown as number[]),
     payload: raw.payload instanceof Uint8Array ? raw.payload : new Uint8Array(raw.payload as unknown as number[]),
   };
+}
+
+/* ---- MCSP v2.3 Direct-to-App Archive Protocol (`MCEP 0x0B`) ---- */
+
+export const MCSP_PROTO_VER = 2;
+export const MCSP_MAX_CHANNELS = 16;
+export const MCSP_FETCH_MAX_SEQS = 16;
+
+export const McspFlag = {
+  ZoneDm: 0x01,
+  ZoneGrp: 0x02,
+  ResumeFrag: 0x04,
+  IndexOnly: 0x08,
+  FetchList: 0x10,
+  Reverse: 0x20,
+  MaxAge: 0x40,
+} as const;
+
+export const McspStatus = {
+  OkData: 0x00,
+  Empty: 0x01,
+  FragData: 0x02,
+  StaleEpoch: 0x03,
+  Busy: 0x04,
+  BadReq: 0x05,
+  Forbidden: 0x06,
+  IndexData: 0x07,
+} as const;
+
+export const McspAckFlag = {
+  Done: 0x01,
+  Paused: 0x02,
+} as const;
+
+export const McspPayloadType = {
+  TxtMsg: 0x02,
+  GrpTxt: 0x05,
+} as const;
+
+export const McspIngestStatus = {
+  Accepted: 0,
+  Dup: 1,
+  Ignored: 2,
+  NoKey: 3,
+  ForeignTag: 4,
+  QueueFull: 5,
+  Corrupt: 6,
+  NeedMore: 0xff,
+} as const;
+
+export interface McspReqPageInput {
+  reqTag: number;
+  flags: number;
+  maxItems: number;
+  sessId: number;
+  pageSeq: number;
+  epochId: number;
+  afterSeq: number;
+  subVer?: number;
+  fragWant?: number;
+  chHashes?: number[];
+  maxAgeS?: number;
+  fetchSeqs?: number[];
+}
+
+export interface McspDataItem {
+  seqId: number;
+  ptype: number;
+  raw: Uint8Array;
+}
+
+export interface McspFragItem {
+  seqId: number;
+  ptype: number;
+  totalLen: number;
+  fragOff: number;
+  fragBytes: Uint8Array;
+}
+
+export interface McspIndexItem {
+  seqId: number;
+  hash5: string;
+}
+
+export interface McspRespPage {
+  reqTag: number;
+  status: number;
+  historyGap: boolean;
+  itemCnt: number;
+  sessId: number;
+  pageSeq: number;
+  epochId: number;
+  scanEndSeq: number;
+  snapRem: number;
+  anchorSeq: number | null;
+  newestTs: number | null;
+  oldestTs: number | null;
+  items: McspDataItem[];
+  frag: McspFragItem | null;
+  indexItems: McspIndexItem[];
+}
+
+export interface McepMcspSendReply {
+  flood: boolean;
+  hops: number;
+  estTimeoutMs: number;
+}
+
+export type McepMcspDecryptDmReply =
+  | { kind: "needMore" }
+  | { kind: "accepted"; senderPrefix: string; txtType: number; timestamp: number; text: string }
+  | { kind: "rejected"; status: number };
+
+export interface McepMcspLiveHashesReply {
+  truncated: boolean;
+  hasMore: boolean;
+  headSeq: number;
+  firstSeq: number;
+  hashes5: string[];
+}
+
+export interface McepMcspPush {
+  peerPub0: number;
+  plain: Uint8Array;
+}
+
+function asBytes(v: unknown): Uint8Array {
+  return v instanceof Uint8Array ? v : new Uint8Array(v as number[]);
+}
+
+export function mcspPktHash5Hex(ptype: number, raw: Uint8Array): string {
+  return wasm.mcspPktHash5Hex(ptype & 0xff, raw);
+}
+
+export function mcspGroupMsgHashes5Hex(
+  secret: Uint8Array,
+  timestamp: number,
+  senderName: string | null | undefined,
+  text: string,
+): string[] {
+  return wasm.mcspGroupMsgHashes5Hex(secret, timestamp >>> 0, senderName ?? undefined, text) as string[];
+}
+
+export function encodeMcspReqPage(input: McspReqPageInput): Uint8Array {
+  return wasm.encodeMcspReqPage({
+    reqTag: input.reqTag >>> 0,
+    flags: input.flags & 0xff,
+    maxItems: input.maxItems & 0xff,
+    sessId: input.sessId & 0xffff,
+    pageSeq: input.pageSeq & 0xffff,
+    epochId: input.epochId >>> 0,
+    afterSeq: input.afterSeq >>> 0,
+    subVer: (input.subVer ?? 0) & 0xff,
+    fragWant: (input.fragWant ?? 0) & 0xffff,
+    chHashes: input.chHashes ?? [],
+    maxAgeS: (input.maxAgeS ?? 0) >>> 0,
+    fetchSeqs: input.fetchSeqs ?? [],
+  });
+}
+
+export function encodeMcspPageAck(
+  reqTag: number,
+  flags: number,
+  reason: number,
+  sessId: number,
+  pageSeq: number,
+  ackedSeq: number,
+): Uint8Array {
+  return wasm.encodeMcspPageAck(
+    reqTag >>> 0,
+    flags & 0xff,
+    reason & 0xff,
+    sessId & 0xffff,
+    pageSeq & 0xffff,
+    ackedSeq >>> 0,
+  );
+}
+
+export function decodeMcspRespPage(
+  plain: Uint8Array,
+  reqAfterSeq: number,
+  isReverse: boolean,
+): McspRespPage | null {
+  const raw = wasm.decodeMcspRespPage(plain, reqAfterSeq >>> 0, isReverse) as McspRespPage | null;
+  if (!raw) return null;
+  return {
+    ...raw,
+    items: (raw.items ?? []).map((it) => ({ ...it, raw: asBytes(it.raw) })),
+    frag: raw.frag ? { ...raw.frag, fragBytes: asBytes(raw.frag.fragBytes) } : null,
+    indexItems: raw.indexItems ?? [],
+  };
+}
+
+export function encodeMcepMcspSendReq(
+  peerPub32: Uint8Array,
+  useAnon: boolean,
+  forceFlood: boolean,
+  mcspPlain: Uint8Array,
+): Uint8Array {
+  return wasm.encodeMcepMcspSendReq(peerPub32, useAnon, forceFlood, mcspPlain);
+}
+
+export function decodeMcepMcspSendReply(reply: Uint8Array): McepMcspSendReply | null {
+  return (wasm.decodeMcepMcspSendReply(reply) as McepMcspSendReply | null) ?? null;
+}
+
+export function encodeMcepMcspDecryptDmChunks(rawDm: Uint8Array): Uint8Array[] {
+  const chunks = wasm.encodeMcepMcspDecryptDmChunks(rawDm) as (Uint8Array | number[])[];
+  return chunks.map((c) => asBytes(c));
+}
+
+export function decodeMcepMcspDecryptDmReply(reply: Uint8Array): McepMcspDecryptDmReply | null {
+  return (wasm.decodeMcepMcspDecryptDmReply(reply) as McepMcspDecryptDmReply | null) ?? null;
+}
+
+export function encodeMcepMcspLiveHashesReq(sinceSeq: number): Uint8Array {
+  return wasm.encodeMcepMcspLiveHashesReq(sinceSeq >>> 0);
+}
+
+export function decodeMcepMcspLiveHashesReply(reply: Uint8Array): McepMcspLiveHashesReply | null {
+  return (wasm.decodeMcepMcspLiveHashesReply(reply) as McepMcspLiveHashesReply | null) ?? null;
+}
+
+export function decodeMcepMcspPush(payload: Uint8Array): McepMcspPush | null {
+  const raw = wasm.decodeMcepMcspPush(payload) as McepMcspPush | null;
+  if (!raw) return null;
+  return { peerPub0: raw.peerPub0, plain: asBytes(raw.plain) };
 }

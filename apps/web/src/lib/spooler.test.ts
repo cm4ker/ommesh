@@ -90,7 +90,21 @@ function makeSnap(patch: Partial<SpoolerStoreState> = {}): SpoolerStoreState {
     acl: {},
     lastSeenAt: {},
     pendingAwayMs: {},
-    catchup: { active: false, peerKey: null, peerName: "", status: null, startedAt: null, finishedAt: null, finishedRx: null, error: null },
+    syncState: {},
+    catchup: {
+      active: false,
+      direct: false,
+      peerKey: null,
+      peerName: "",
+      status: null,
+      progress: null,
+      startedAt: null,
+      finishedAt: null,
+      finishedRx: null,
+      hasOlder: false,
+      aborted: false,
+      error: null,
+    },
     ...patch,
   };
 }

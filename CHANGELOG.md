@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+### Mesh and Spooler (MCSP v2.3)
+- Upgraded **Archive (Spooler)** catch-up to **MCSP v2.3 Direct-to-App** over the thin Companion MCEP `0x0B` proxy (`SpoolerClient v2`) across Web, Desktop, iOS, and Native Android (keeping legacy CLI fallback for `v1` companions):
+  - Scans newest-first (`REVERSE | INDEX_ONLY | MAX_AGE`) with a bounded 2-hour default lookback on cold start, persistent covered `seq_id` intervals, Companion `LIVE_HASHES` draining, and retroactive hashing of already-stored channel history so only genuinely missed messages are fetched over LoRa.
+  - Streams archive responses directly into the app (`0xE0 0x0B`), decrypts channel messages locally and DMs via read-only Companion `OP 0x02 DECRYPT_DM` (without touching `msgq` or Companion Flash), inserts recovered messages chronologically by timestamp, and falls back automatically to MCSP `v2.2`/`v2.1` on older repeaters.
+  - Added time-window pills (`Auto / 2 h / 12 h / 24 h / 72 h`) in the Archive sheet, live time-range (`HH:MM–HH:MM`) and download progress in the strip, an inline **Older…** action to step further back in history, and direct-mode status & cursor reset under Settings › Archive.
+
 ### Chats
 - When sharing a radio between phone and desktop, messages synced after being disconnected now bring along who heard and relayed them (repeater count, names, SNR, and hop chains for both outgoing and incoming messages) as well as direct message delivery confirmations, round-trip time, and routes.
 

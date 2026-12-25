@@ -52,6 +52,11 @@
 	<string>Ommesh talks to your MeshCore radio over Bluetooth.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Ommesh talks to your MeshCore radio over Bluetooth.</string>
+	<!-- Taking a photo or video from the chat attachment picker (WKWebView's UIImagePickerController). -->
+	<key>NSCameraUsageDescription</key>
+	<string>Ommesh uses the camera when you take a photo or video to attach to a chat message.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Ommesh uses the microphone to record sound when you shoot a video to attach to a chat message.</string>
 	<!-- A running coverage survey on the locked screen and in the Dynamic Island (SurveyGlance, the SurveyActivity extension). -->
 	<key>NSSupportsLiveActivities</key>
 	<true/>

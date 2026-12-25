@@ -357,8 +357,11 @@ export function clipboardFiles(clip: ClipboardFiles): File[] {
   return clip.files ? Array.from(clip.files) : [];
 }
 
+let cancelPendingPick: (() => void) | null = null;
+
 /** Asks the disk, or the camera, for one file; null when the picker was put away. */
 export function pickFile(accept: string): Promise<File | null> {
+  cancelPendingPick?.();
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -368,16 +371,15 @@ export function pickFile(accept: string): Promise<File | null> {
     const done = (file: File | null) => {
       if (settled) return;
       settled = true;
+      if (cancelPendingPick === cancel) cancelPendingPick = null;
       input.remove();
       resolve(file);
     };
+    const cancel = () => done(null);
+    cancelPendingPick = cancel;
     input.addEventListener("change", () => done(input.files?.[0] ?? null));
-    // A picker put away without a file fires nothing on some phones; the window coming back is the cue.
-    window.addEventListener(
-      "focus",
-      () => setTimeout(() => done(input.files?.[0] ?? null), 1000),
-      { once: true },
-    );
+    // Wait for the picker's own cancel event rather than window focus: dismissing the iOS camera permission prompt fires focus while the camera is still open.
+    input.addEventListener("cancel", cancel);
     document.body.append(input);
     input.click();
   });

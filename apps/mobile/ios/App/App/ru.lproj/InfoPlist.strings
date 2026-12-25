@@ -1,6 +1,8 @@
 /* What iOS asks the reader in Russian; the English is in Info.plist. */
 "NSBluetoothAlwaysUsageDescription" = "Ommesh связывается с вашим радио MeshCore по Bluetooth.";
 "NSBluetoothPeripheralUsageDescription" = "Ommesh связывается с вашим радио MeshCore по Bluetooth.";
+"NSCameraUsageDescription" = "Ommesh использует камеру, когда вы снимаете фото или видео, чтобы прикрепить к сообщению в чате.";
+"NSMicrophoneUsageDescription" = "Ommesh использует микрофон для записи звука, когда вы снимаете видео, чтобы прикрепить к сообщению в чате.";
 "NSLocalNetworkUsageDescription" = "Ommesh связывается с радио MeshCore в вашей сети Wi-Fi.";
 "NSLocationWhenInUseUsageDescription" = "Ommesh показывает на карте, где вы, по вашей просьбе ставит туда радио и отмечает точки замера покрытия, который вы начали.";
 "NSLocationAlwaysAndWhenInUseUsageDescription" = "Ommesh показывает на карте, где вы, по вашей просьбе ставит туда радио и отмечает точки замера покрытия, который вы начали.";

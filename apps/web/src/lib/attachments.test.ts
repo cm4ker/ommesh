@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { t } from "../i18n/index.js";
-import { ATTACH_DEFAULTS, attachmentsReady, autoPathStyle, clipboardFiles, keyFor, kindOf, linkFor, nameOfPaste, presignPut, publicBase, sizeText, type AttachmentsSettings } from "./attachments.js";
+import { ATTACH_DEFAULTS, attachmentsReady, autoPathStyle, clipboardFiles, keyFor, kindOf, linkFor, nameOfPaste, pickFile, presignPut, publicBase, sizeText, type AttachmentsSettings } from "./attachments.js";
 
 const SETTINGS: AttachmentsSettings = {
   ...ATTACH_DEFAULTS,
@@ -110,6 +110,82 @@ test("a size follows the app's language and the reader's decimal mark", () => {
   // Both halves are read while drawing: the number ours, the words i18n's.
   assert.equal(sizeText(900), t("chats.preview.kb", { size: "1" }));
   assert.equal(sizeText(2_400_000), t("chats.preview.mb", { size: "2.3" }));
+});
+
+test("pickFile resolves on change or cancel and cleans up an unfinished prior picker", async () => {
+  const inputs: Array<{
+    type: string;
+    accept: string;
+    style: { display: string };
+    files: File[] | null;
+    removed: boolean;
+    clicked: boolean;
+    listeners: Record<string, Array<() => void>>;
+    addEventListener(event: string, fn: () => void): void;
+    remove(): void;
+    click(): void;
+    fire(event: string): void;
+  }> = [];
+  const prevDocument = globalThis.document;
+  (globalThis as unknown as { document: unknown }).document = {
+    createElement: () => {
+      const listeners: Record<string, Array<() => void>> = {};
+      const input = {
+        type: "",
+        accept: "",
+        style: { display: "" },
+        files: null as File[] | null,
+        removed: false,
+        clicked: false,
+        listeners,
+        addEventListener(event: string, fn: () => void) {
+          (listeners[event] ??= []).push(fn);
+        },
+        remove() {
+          this.removed = true;
+        },
+        click() {
+          this.clicked = true;
+        },
+        fire(event: string) {
+          for (const fn of listeners[event] ?? []) fn();
+        },
+      };
+      inputs.push(input);
+      return input;
+    },
+    body: { append: () => undefined },
+  };
+  try {
+    const at = (index: number) => {
+      const input = inputs[index];
+      assert.ok(input);
+      return input;
+    };
+    const photo = new File(["jpg"], "shot.jpg", { type: "image/jpeg" });
+    const first = pickFile("image/*");
+    assert.equal(at(0).accept, "image/*");
+    assert.equal(at(0).clicked, true);
+    at(0).files = [photo];
+    at(0).fire("change");
+    assert.equal(await first, photo);
+    assert.equal(at(0).removed, true);
+
+    const second = pickFile("");
+    at(1).fire("cancel");
+    assert.equal(await second, null);
+    assert.equal(at(1).removed, true);
+
+    // A second picker started while an earlier one never settled cleans the earlier one up.
+    const third = pickFile("image/*");
+    const fourth = pickFile("image/*");
+    assert.equal(await third, null);
+    assert.equal(at(2).removed, true);
+    at(3).fire("cancel");
+    assert.equal(await fourth, null);
+  } finally {
+    (globalThis as unknown as { document: unknown }).document = prevDocument;
+  }
 });
 
 

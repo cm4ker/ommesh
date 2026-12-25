@@ -1403,7 +1403,7 @@ fun WorkspaceScreen(
                 val hasNews = availableUpdate?.hasNews == true || availableUpdate?.news != null
                 if (hasNews) {
                     openSettingsSubPage(SettingsSubPage.NEWS)
-                } else {
+                } else if (UpdateChecker.looksForBuilds(wsContext)) {
                     openExternalUrl(wsContext, UpdateChecker.newestApkUrl(BuildConfig.VERSION_NAME))
                 }
             },

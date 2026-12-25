@@ -1023,11 +1023,14 @@ internal fun AboutSubPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sp = remember(context) { context.getSharedPreferences(AppSettingsStore.PREFS_NAME, Context.MODE_PRIVATE) }
+    val looksForBuilds = remember(context) { UpdateChecker.looksForBuilds(context) }
     val updateState by UpdateChecker.state.collectAsState()
     var privacyDialogOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        UpdateChecker.restoreCached(sp, BuildConfig.VERSION_NAME)
+    LaunchedEffect(looksForBuilds) {
+        if (looksForBuilds) {
+            UpdateChecker.restoreCached(sp, BuildConfig.VERSION_NAME)
+        }
     }
 
     val people by produceState<List<PersonRecord>>(initialValue = emptyList(), context) {
@@ -1053,34 +1056,41 @@ internal fun AboutSubPage(
             value = releases.firstOrNull()?.version,
             onClick = onOpenNews
         )
-        OmmeshRowDivider()
-        val latest = updateState.latest
-        Box(modifier = Modifier.settingFlashTarget("about.updates")) {
-            if (latest != null) {
-                OmmeshLinkRow(
-                    label = i18n("app.newBuild.newest"),
-                    value = latest,
-                    tone = OmmeshRowTone.ACCENT,
-                    onClick = {
-                        openExternalUrl(context, UpdateChecker.newestApkUrl(BuildConfig.VERSION_NAME))
-                    }
-                )
-            } else {
-                val statusVal = when {
-                    updateState.checking -> i18n("app.newBuild.checking")
-                    updateState.checkedAtMs > 0L -> i18n("app.newBuild.yours")
-                    else -> null
-                }
-                OmmeshLinkRow(
-                    label = i18n("app.newBuild.newest"),
-                    value = statusVal,
-                    disabled = updateState.checking,
-                    onClick = {
-                        scope.launch {
-                            UpdateChecker.checkForBuild(sp, BuildConfig.VERSION_NAME, force = true)
+        if (looksForBuilds) {
+            OmmeshRowDivider()
+            val latest = updateState.latest
+            Box(modifier = Modifier.settingFlashTarget("about.updates")) {
+                if (latest != null) {
+                    OmmeshLinkRow(
+                        label = i18n("app.newBuild.newest"),
+                        value = latest,
+                        tone = OmmeshRowTone.ACCENT,
+                        onClick = {
+                            openExternalUrl(context, UpdateChecker.newestApkUrl(BuildConfig.VERSION_NAME))
                         }
+                    )
+                } else {
+                    val statusVal = when {
+                        updateState.checking -> i18n("app.newBuild.checking")
+                        updateState.checkedAtMs > 0L -> i18n("app.newBuild.yours")
+                        else -> null
                     }
-                )
+                    OmmeshLinkRow(
+                        label = i18n("app.newBuild.newest"),
+                        value = statusVal,
+                        disabled = updateState.checking,
+                        onClick = {
+                            scope.launch {
+                                UpdateChecker.checkForBuild(
+                                    sp,
+                                    BuildConfig.VERSION_NAME,
+                                    force = true,
+                                    enabled = true
+                                )
+                            }
+                        }
+                    )
+                }
             }
         }
         OmmeshRowDivider()
@@ -1365,6 +1375,7 @@ internal fun NewsSubPage(
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
     val context = LocalContext.current
+    val looksForBuilds = remember(context) { UpdateChecker.looksForBuilds(context) }
     val updateState by UpdateChecker.state.collectAsState()
 
     val bundled by produceState<List<ReleaseInfo>>(initialValue = emptyList(), context) {
@@ -1385,7 +1396,7 @@ internal fun NewsSubPage(
     }
 
     // Upcoming build release notes (actions = false, notInstalled in group note, Download in own group)
-    val upcoming = updateState.news
+    val upcoming = if (looksForBuilds) updateState.news else null
     if (upcoming != null && updateState.latest != null) {
         ReleaseNewsGroup(
             release = upcoming,
@@ -1793,7 +1804,10 @@ internal fun ReportSubPage(
                     }
                     val res = DiagnosticReport.sendReport(
                         description = description.trim(),
-                        report = freshReport
+                        report = freshReport,
+                        app = DiagnosticReport.appLine(
+                            installerPkg = UpdateChecker.installerPackage(context)
+                        )
                     )
                     sending = false
                     res.onSuccess { ok ->

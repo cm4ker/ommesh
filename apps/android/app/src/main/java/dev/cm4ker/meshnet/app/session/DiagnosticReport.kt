@@ -77,8 +77,17 @@ object DiagnosticReport {
 
     fun appLine(
         version: String = BuildConfig.VERSION_NAME,
-        lang: String = OmmeshI18n.currentLang
-    ): String = "Ommesh $version · android · $lang"
+        lang: String = OmmeshI18n.currentLang,
+        forPlay: Boolean = BuildConfig.FOR_PLAY,
+        installerPkg: String? = null
+    ): String {
+        val platform = if (forPlay || installerPkg == UpdateChecker.PLAY_STORE_PACKAGE) {
+            "android (play)"
+        } else {
+            "android"
+        }
+        return "Ommesh $version · $platform · $lang"
+    }
 
     fun agentLine(): String {
         val release = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "?"
@@ -282,9 +291,10 @@ object DiagnosticReport {
         val nowMs = System.currentTimeMillis()
         val zoneMin = tz.getOffset(nowMs) / 60_000
         val stops = recentStops(context, MAX_STOPS).map { formatStopLine(it, tz) }
+        val installerPkg = UpdateChecker.installerPackage(context)
         return formatReportText(
             parts = DiagnosticReportParts(
-                app = appLine(),
+                app = appLine(installerPkg = installerPkg),
                 agent = agentLine(),
                 zoneMin = zoneMin,
                 radio = radioLines(snapshot, transportKind, sharedWithAnotherApp),
@@ -397,6 +407,7 @@ data class NewBuildState(
  */
 object UpdateChecker {
     const val RELEASES_BASE = "https://github.com/cm4ker/ommesh/releases"
+    const val PLAY_STORE_PACKAGE = "com.android.vending"
     const val CHECK_PERIOD_MS = 6L * 60L * 60_000L
     const val HIDE_STRIP_MS = 24L * 60L * 60_000L
     private const val TIMEOUT_MS = 15_000
@@ -413,6 +424,32 @@ object UpdateChecker {
 
     private val _state = MutableStateFlow(NewBuildState())
     val state: StateFlow<NewBuildState> = _state.asStateFlow()
+
+    /** Installer package name reported by Android, or `null` if unavailable. */
+    fun installerPackage(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val info = pm.getInstallSourceInfo(pkg)
+            info.installingPackageName ?: info.initiatingPackageName
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstallerPackageName(pkg)
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Whether this build checks GitHub Releases for newer APKs (`looksForBuilds` in `newBuild.ts`).
+     * Google Play builds update solely through the store: they use Play App Signing (so GitHub APKs
+     * fail to install over them) and linking to sideloaded APKs violates Play policy.
+     */
+    fun looksForBuilds(
+        forPlayBuild: Boolean = BuildConfig.FOR_PLAY,
+        installerPkg: String? = null
+    ): Boolean = !forPlayBuild && installerPkg != PLAY_STORE_PACKAGE
+
+    fun looksForBuilds(context: Context): Boolean =
+        looksForBuilds(forPlayBuild = BuildConfig.FOR_PLAY, installerPkg = installerPackage(context))
 
     fun isDevBuild(version: String = BuildConfig.VERSION_NAME): Boolean =
         version.contains("-dev.")
@@ -607,8 +644,10 @@ object UpdateChecker {
         prefs: SharedPreferences? = null,
         currentVersion: String = BuildConfig.VERSION_NAME,
         force: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        enabled: Boolean = looksForBuilds()
     ): NewBuildState {
+        if (!enabled) return _state.value
         if (prefs != null && _state.value.checkedAtMs == 0L) {
             restoreCached(prefs, currentVersion)
         }

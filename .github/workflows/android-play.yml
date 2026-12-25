@@ -101,6 +101,7 @@ jobs:
         shell: bash
         env:
           ANDROID_VERSION_CODE: '1'
+          MESHNET_FOR_PLAY: '1'
           ANDROID_KEYSTORE_PASSWORD: validation-only
           ANDROID_KEY_PASSWORD: validation-only
           ANDROID_KEY_ALIAS: validation-only
@@ -155,6 +156,7 @@ jobs:
       - name: Build and verify signed native bundle
         env:
           ANDROID_VERSION_CODE: ${{ inputs.version_code }}
+          MESHNET_FOR_PLAY: '1'
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

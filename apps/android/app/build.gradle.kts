@@ -44,6 +44,12 @@ if (!hasUploadKey && uploadSigningParts.any { it != null }) {
             "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD together."
     )
 }
+val forPlayEnv = providers.environmentVariable("MESHNET_FOR_PLAY").orNull?.trim()?.lowercase()
+val forPlay = when (forPlayEnv) {
+    "1", "true", "yes" -> true
+    "0", "false", "no" -> false
+    else -> hasUploadKey
+}
 
 val rustOut = layout.buildDirectory.dir("rust").get().asFile
 val cliI18nOut = layout.buildDirectory.dir("generated/cli-i18n").get().asFile
@@ -71,6 +77,7 @@ android {
         targetSdk = 36
         versionCode = buildNumber
         versionName = appVersion
+        buildConfigField("boolean", "FOR_PLAY", forPlay.toString())
 
         ndk {
             abiFilters.addAll(rustAbis)

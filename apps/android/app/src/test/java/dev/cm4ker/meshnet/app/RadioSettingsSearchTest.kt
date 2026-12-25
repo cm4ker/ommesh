@@ -103,7 +103,8 @@ class RadioSettingsSearchTest {
             trustUsed = false,
             lookalikesOn = false,
             hasResetRoutes = false,
-            canShareRadio = false
+            canShareRadio = false,
+            looksForBuilds = false
         )
         val restrictedIds = SETTINGS_INDEX.filter { it.onlyWhen(restricted) }.map { it.id }.toSet()
         assertFalse("remote requires fw >= 14", "remote" in restrictedIds)
@@ -117,6 +118,7 @@ class RadioSettingsSearchTest {
         assertFalse("messages.near requires lookalikesOn", "messages.near" in restrictedIds)
         assertFalse("messages.routesNodes requires hasResetRoutes", "messages.routesNodes" in restrictedIds)
         assertFalse("connection.share requires canShareRadio", "connection.share" in restrictedIds)
+        assertFalse("about.updates hidden on Google Play builds", "about.updates" in restrictedIds)
 
         val fullIds = SETTINGS_INDEX.filter { it.onlyWhen(fullCtx()) }.map { it.id }.toSet()
         assertTrue("remote" in fullIds)
@@ -127,6 +129,7 @@ class RadioSettingsSearchTest {
         assertTrue("console" in fullIds)
         assertTrue("trusted" in fullIds)
         assertTrue("connection.share" in fullIds)
+        assertTrue("about.updates" in fullIds)
     }
 
     @Test

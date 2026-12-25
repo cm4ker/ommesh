@@ -377,8 +377,11 @@ class MainActivity : ComponentActivity() {
             }
             val mutedIds = appPrefs.mutedChats
 
-            val availableUpdate = remember(newBuildState) {
-                UpdateReleaseInfo.from(newBuildState)
+            val looksForBuilds = remember(applicationContext) {
+                UpdateChecker.looksForBuilds(applicationContext)
+            }
+            val availableUpdate = remember(newBuildState, looksForBuilds) {
+                if (looksForBuilds) UpdateReleaseInfo.from(newBuildState) else null
             }
             val bundledNews by produceState<List<ReleaseInfo>>(initialValue = emptyList()) {
                 value = loadBundledNewsReleases(applicationContext)
@@ -412,10 +415,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Non-blocking release APK update check on launch (6-hour cache window)
-            LaunchedEffect(Unit) {
+            // Non-blocking release APK update check on launch (6-hour cache window; skipped on Play builds)
+            LaunchedEffect(looksForBuilds) {
+                if (!looksForBuilds) return@LaunchedEffect
                 UpdateChecker.restoreCached(prefs, BuildConfig.VERSION_NAME)
-                UpdateChecker.checkForBuild(prefs, BuildConfig.VERSION_NAME, force = false)
+                UpdateChecker.checkForBuild(prefs, BuildConfig.VERSION_NAME, force = false, enabled = true)
             }
 
             // Keep active radio key synchronized with the draft editor

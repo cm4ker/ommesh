@@ -579,14 +579,16 @@ data class SettingSearchContext(
     val lookalikesOn: Boolean,
     val hasResetRoutes: Boolean,
     val canShareRadio: Boolean,
-    val isThroughPhone: Boolean = false
+    val isThroughPhone: Boolean = false,
+    val looksForBuilds: Boolean = true
 ) {
     companion object {
         fun from(
             snapshot: SessionSnapshot,
             prefs: OmmeshAppPrefs,
             hasGps: Boolean,
-            canShareRadio: Boolean
+            canShareRadio: Boolean,
+            looksForBuilds: Boolean = true
         ): SettingSearchContext {
             val fw = snapshot.deviceInfo?.firmwareVerCode ?: 0
             val throughPhone = snapshot.peer == "computer"
@@ -608,7 +610,8 @@ data class SettingSearchContext(
                 lookalikesOn = prefs.lookalikesExact,
                 hasResetRoutes = snapshot.routing.resetAfterMin != null,
                 canShareRadio = canShareRadio && !throughPhone,
-                isThroughPhone = throughPhone
+                isThroughPhone = throughPhone,
+                looksForBuilds = looksForBuilds
             )
         }
     }
@@ -769,7 +772,7 @@ val SETTINGS_INDEX: List<SettingIndexEntry> = listOf(
     // ---- ABOUT, PEOPLE, NEWS, REPORT ----
     SettingIndexEntry("about", SettingsSubPage.ABOUT, "radio.titles.about", listOf("radio.search.words.firmware")),
     SettingIndexEntry("news", SettingsSubPage.NEWS, "radio.titles.news", listOf("radio.search.words.news")),
-    SettingIndexEntry("about.updates", SettingsSubPage.ABOUT, "app.newBuild.newest", listOf("radio.search.words.news", "radio.search.words.firmware")),
+    SettingIndexEntry("about.updates", SettingsSubPage.ABOUT, "app.newBuild.newest", listOf("radio.search.words.news", "radio.search.words.firmware"), onlyWhen = { it.looksForBuilds }),
     SettingIndexEntry("about.privacy", SettingsSubPage.ABOUT, "app.privacy.title", listOf("radio.search.words.place")),
     SettingIndexEntry("people", SettingsSubPage.PEOPLE, "radio.titles.people", listOf("radio.search.words.news")),
     SettingIndexEntry("report", SettingsSubPage.REPORT, "radio.titles.report", listOf("radio.search.words.report"))

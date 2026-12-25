@@ -65,6 +65,7 @@ import dev.cm4ker.meshnet.app.session.OmmeshAppPrefs
 import dev.cm4ker.meshnet.app.session.OmmeshController
 import dev.cm4ker.meshnet.app.session.RadioSlotSummary
 import dev.cm4ker.meshnet.app.session.TidyRuleManager
+import dev.cm4ker.meshnet.app.session.UpdateChecker
 import dev.cm4ker.meshnet.app.text.LocalOmmeshLang
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.text.i18n
@@ -729,6 +730,7 @@ private fun RadioHomeView(
     val selfKey = self?.publicKey?.lowercase(Locale.ROOT).orEmpty()
     val hasGps = (self != null && followMap[self.publicKey]?.gps == true) || snapshot.customVars["gps"] == "1"
     val canShareRadio = remember(context) { BleRelayServer.isAdvertisingSupported(context) }
+    val looksForBuilds = remember(context) { UpdateChecker.looksForBuilds(context) }
 
     // Steady battery voltage & readings summary — keyed under "self" in Rust core & Web
     val battType = rememberBatteryChemistry(sp, selfKey)
@@ -876,8 +878,8 @@ private fun RadioHomeView(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (searching && searchQuery.isNotBlank()) {
-                val ctx = remember(snapshot, prefs, hasGps, canShareRadio) {
-                    SettingSearchContext.from(snapshot, prefs, hasGps, canShareRadio)
+                val ctx = remember(snapshot, prefs, hasGps, canShareRadio, looksForBuilds) {
+                    SettingSearchContext.from(snapshot, prefs, hasGps, canShareRadio, looksForBuilds)
                 }
                 val hits = remember(searchQuery, ctx, lang) {
                     findSettings(searchQuery, ctx, lang)

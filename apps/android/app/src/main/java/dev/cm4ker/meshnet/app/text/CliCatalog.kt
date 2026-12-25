@@ -113,14 +113,21 @@ object CliCatalog {
         return primary[key] ?: i18nEn[key] ?: i18nRu[key] ?: key
     }
 
-    private fun McrsInfo.toRustJson(): String = JSONObject()
-        .put("version", version)
-        .put("board", board)
-        .put("role", role)
-        .put("counter", counter)
-        .put("caps", caps)
-        .put("productVersion", productVersion)
-        .toString()
+    private fun McrsInfo.toRustJson(): String {
+        val featArr = JSONArray()
+        for (f in features) {
+            featArr.put(JSONObject().put("id", f.id).put("version", f.version))
+        }
+        return JSONObject()
+            .put("version", version)
+            .put("board", board)
+            .put("role", role)
+            .put("counter", counter)
+            .put("caps", caps)
+            .put("productVersion", productVersion)
+            .put("features", featArr)
+            .toString()
+    }
 
     fun isDangerous(command: String): Boolean = domainCliIsDangerous(command)
 

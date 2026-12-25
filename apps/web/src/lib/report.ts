@@ -38,7 +38,7 @@ export function radioLines(state: Pick<SessionState, "device" | "self" | "link" 
       const ext = mcrs.version >= 4
         ? `MCEP v${mcrs.version}${target ? `, ${target}` : ""}, ${mcrs.features?.length ?? 0} features`
         : `MCRS v${mcrs.version}${target ? `, ${target}` : ""}, caps 0x${mcrs.caps.toString(16)}`;
-      lines.push(`meshcore-rs: ${mcrs.productVersion} (${build}), ${ext}`);
+      lines.push(`ommesh-fw: ${mcrs.productVersion} (${build}), ${ext}`);
     }
     const repeat = device.repeatEnabled === null ? "unknown" : device.repeatEnabled ? "yes" : "no";
     lines.push(`passes others' packets on: ${repeat}; route hash: ${device.pathHashMode === null ? "unknown" : `${device.pathHashMode + 1} byte(s)`}`);

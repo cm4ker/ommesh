@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { AdvType, isMeshCoreRsVersion, type ConsoleEntry, type ContactRecord } from "@meshnet/meshcore";
 import { t } from "../../i18n/index.js";
-import { consoleAssist, prepareConsoleCommand, stepHistory, stepPick, suggest, type CliContext } from "../../lib/cli.js";
+import { consoleAssist, isDangerousCommand, prepareConsoleCommand, stepHistory, stepPick, suggest, type CliContext } from "../../lib/cli.js";
 import { dayLabel, timeOfDay } from "../../lib/format.js";
 import { useWide } from "../../lib/layout.js";
 import { usePress } from "../../lib/press.js";
@@ -18,9 +18,6 @@ import { CloseIcon, CopyIcon, HelpIcon, RefreshIcon, SendIcon, TrashIcon } from 
 import { CommandList } from "./CommandHelp.js";
 import { SignIn } from "./SignIn.js";
 
-/** Commands that take a node down, move it, or lock people out. */
-const DANGEROUS = /^(reboot|clkreboot|erase|start ota|fw (update|install|rollback|wifi|ble|tcp)\b|poweroff|shutdown|set radio |set pin |password |set prv\.key|set guest\.password|setperm |set wifi\.(ssid|pwd) |set fw\.(root|owner) |set room )/;
-
 const autoProbedMcrs = new Set<string>();
 
 function inferRemoteIsRs(entries: readonly ConsoleEntry[], ownerFirmware: string | undefined, hasNodeMcrs: boolean): boolean {
@@ -31,10 +28,10 @@ function inferRemoteIsRs(entries: readonly ConsoleEntry[], ownerFirmware: string
     const lowerReply = reply.toLowerCase();
     const cmd = entry.command.trim().toLowerCase();
     if (lowerReply.includes("ommesh-fw")) return true;
-    if ((cmd === "ver" || cmd === "fw" || cmd === "fw info" || cmd === "mcrs") && (lowerReply.includes("-rs") || lowerReply.includes("mcrs") || lowerReply.includes("mcep"))) {
+    if ((cmd === "ver" || cmd === "fw" || cmd === "fw info" || cmd === "mcrs" || cmd === "mcep" || cmd === "mcep features") && (lowerReply.includes("-rs") || lowerReply.includes("mcrs") || lowerReply.includes("mcep"))) {
       return true;
     }
-    const isFwOrMcrs = cmd === "fw" || cmd === "mcrs" || cmd.startsWith("fw ") || cmd.startsWith("get fw.") || cmd.startsWith("set fw.");
+    const isFwOrMcrs = cmd === "fw" || cmd === "mcrs" || cmd === "mcep" || cmd.startsWith("mcep ") || cmd.startsWith("fw ") || cmd.startsWith("get fw.") || cmd.startsWith("set fw.");
     if (isFwOrMcrs && entry.status === "done" && !lowerReply.startsWith("unknown") && !lowerReply.startsWith("error: unknown")) {
       return true;
     }
@@ -173,13 +170,13 @@ export function Console(props: { contact: ContactRecord } | { own: true }) {
     }
     const command = prepareConsoleCommand(draft);
     if (!command) return;
-    if (DANGEROUS.test(command)) setConfirming({ command, typed: true });
+    if (isDangerousCommand(command)) setConfirming({ command, typed: true });
     else send(command);
   };
 
   /** A command from the log sent again: asked about as when typed, and the field left as it is. */
   const again = (command: string) => {
-    if (DANGEROUS.test(command)) setConfirming({ command, typed: false });
+    if (isDangerousCommand(command)) setConfirming({ command, typed: false });
     else run(command);
   };
 

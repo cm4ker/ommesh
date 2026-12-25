@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { McrsCap, type McrsInfo } from "@meshnet/meshcore";
-import { CLI_GROUPS, CLI_GROUP_TITLE, COMMANDS, MCRS_NODE_COMMANDS, MCRS_RADIO_COMMANDS, RADIO_COMMANDS, commandsFor, consoleAssist, prepareConsoleCommand, stepHistory, stepPick, suggest } from "./cli.js";
+import { McrsCap, McepFeatureId, type McrsInfo } from "@meshnet/meshcore";
+import { CLI_GROUPS, CLI_GROUP_TITLE, COMMANDS, MCRS_NODE_COMMANDS, MCRS_RADIO_COMMANDS, RADIO_COMMANDS, commandsFor, consoleAssist, isDangerousCommand, prepareConsoleCommand, stepHistory, stepPick, suggest } from "./cli.js";
 
 const labels = (draft: string) => suggest(draft).chips.map((c) => c.label);
 
@@ -273,4 +273,83 @@ test("prepareConsoleCommand keeps the trailing space needed to clear guest.passw
   assert.equal(prepareConsoleCommand("set owner.info"), "set owner.info ");
   assert.equal(prepareConsoleCommand("set owner.info "), "set owner.info ");
   assert.equal(prepareConsoleCommand("get radio "), "get radio");
+});
+
+test("ommesh-fw MCEP v4 feature gating exposes alerts, spooler, power, mcep and danger checks", () => {
+  const spoolerRepeater: McrsInfo = {
+    version: 4,
+    board: 1,
+    role: 1,
+    counter: 410,
+    caps: McrsCap.Wifi | McrsCap.AdcMult | McrsCap.Screen | McrsCap.Room | McrsCap.Ota | McrsCap.BleOta,
+    productVersion: "ommesh-fw 0.14.0",
+    features: [{ id: McepFeatureId.Spooler, version: 2 }],
+  };
+  const repCmds = commandsFor("node", { mcrs: spoolerRepeater }).map((c) => c.text);
+  for (const expected of [
+    "mcep",
+    "mcep features",
+    "get features",
+    "get batt.cutoff",
+    "set batt.cutoff ",
+    "get batt.resume",
+    "get batt.sleep",
+    "get ro.password",
+    "set ro.password ",
+    "get spooler",
+    "set spooler ",
+    "spooler stats",
+    "spooler ttl ",
+    "spooler format",
+    "spooler clear",
+    "spooler acl list",
+    "spooler acl add ",
+    "spooler acl del ",
+    "room.clear",
+  ]) {
+    assert.ok(repCmds.includes(expected), `missing ${expected}`);
+  }
+  assert.deepEqual(
+    suggest("set spooler ", "node", 12, { mcrs: spoolerRepeater }).chips.map((c) => c.label),
+    ["on", "off", "mode public", "mode acl"],
+  );
+  assert.ok(!repCmds.some((t) => t.startsWith("catchup")), "no catchup CLI command");
+
+  const nonSpoolerRepeater: McrsInfo = { ...spoolerRepeater, features: [] };
+  assert.equal(suggest("spooler", "node", 12, { mcrs: nonSpoolerRepeater }).chips.length, 0);
+
+  const paperCompanion: McrsInfo = {
+    version: 4,
+    board: 6,
+    role: 2,
+    counter: 410,
+    caps: McrsCap.Screen | McrsCap.AdcMult | McrsCap.Wifi,
+    productVersion: "ommesh-fw 0.14.0",
+    features: [{ id: McepFeatureId.Alerts, version: 1 }],
+  };
+  const paperCmds = commandsFor("radio", { mcrs: paperCompanion }).map((c) => c.text);
+  assert.ok(paperCmds.includes("alert"));
+  assert.ok(paperCmds.includes("set alert.led "));
+  assert.ok(!paperCmds.includes("set alert.tone "), "no AlertPiezo feature -> tone hidden");
+  assert.ok(!paperCmds.includes("set alert.reminder "), "no AlertReminder feature -> reminder hidden");
+
+  const piezoCompanion: McrsInfo = {
+    ...paperCompanion,
+    features: [
+      { id: McepFeatureId.Alerts, version: 1 },
+      { id: McepFeatureId.AlertPiezo, version: 1 },
+      { id: McepFeatureId.AlertReminder, version: 1 },
+    ],
+  };
+  const piezoCmds = commandsFor("radio", { mcrs: piezoCompanion }).map((c) => c.text);
+  assert.ok(piezoCmds.includes("set alert.tone "));
+  assert.ok(piezoCmds.includes("set alert.reminder "));
+
+  assert.equal(isDangerousCommand("spooler format"), true);
+  assert.equal(isDangerousCommand("spooler clear"), true);
+  assert.equal(isDangerousCommand("room.clear"), true);
+  assert.equal(isDangerousCommand("set ro.password secret"), true);
+  assert.equal(isDangerousCommand("fw ble open"), true);
+  assert.equal(isDangerousCommand("spooler stats"), false);
+  assert.equal(isDangerousCommand("mcep features"), false);
 });

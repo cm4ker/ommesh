@@ -423,7 +423,9 @@ class AppSettingsStoreTest {
                 stops = listOf("2026-06-10 10:00:00 app: crashed (on screen)"),
                 log = listOf(
                     LogEntry(1L, 1_750_000_000_000L, "asked this radio to run \"set password hunter2\"; not run"),
-                    LogEntry(2L, 1_750_000_001_000L, "cli: set guest.password topsecret")
+                    LogEntry(2L, 1_750_000_001_000L, "cli: set guest.password topsecret"),
+                    LogEntry(3L, 1_750_000_002_000L, "cli: set ro.password readonlypw"),
+                    LogEntry(4L, 1_750_000_003_000L, "cli: set wifi.pwd superwifi")
                 )
             ),
             timeZone = TimeZone.getTimeZone("UTC")
@@ -434,6 +436,9 @@ class AppSettingsStoreTest {
         assertFalse(report.contains("omsk-private"))
         assertFalse(report.contains("hunter2"))
         assertFalse(report.contains("topsecret"))
+        assertFalse(report.contains("readonlypw"))
+        assertFalse(report.contains("superwifi"))
+        assertTrue(report.contains("ommesh-fw: 0.2.0 (#42)"))
         assertTrue(report.contains("heltec-v4/companion"))
         assertTrue(report.contains("times: UTC+3"))
         assertTrue(report.contains("region: set"))

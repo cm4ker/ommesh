@@ -32,6 +32,7 @@ export interface CliCommand {
   group: CliGroup;
   mcrs?: number;
   cap?: number;
+  feat?: number;
 }
 
 export interface CliContext {
@@ -126,4 +127,8 @@ export function stepHistory(current: HistoryWalk, past: readonly string[], key: 
 
 export function prepareConsoleCommand(draft: string): string {
   return wasm.cliPrepareConsoleCommand(draft);
+}
+
+export function isDangerousCommand(command: string): boolean {
+  return wasm.cliIsDangerousCommand(command);
 }

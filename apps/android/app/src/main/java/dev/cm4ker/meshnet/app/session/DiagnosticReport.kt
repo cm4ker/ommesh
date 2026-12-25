@@ -72,7 +72,7 @@ object DiagnosticReport {
 
     private val REFUSED_CMD_REGEX = Regex("asked this radio to run \".*\"; not run$", setOf(RegexOption.DOT_MATCHES_ALL))
     private val SENSITIVE_CLI_REGEX = Regex(
-        """(?i)\b(password|guest\.password|prv\.key|wifi\.pass|pin)\s+\S+"""
+        """(?i)\b(password|guest\.password|ro\.password|prv\.key|wifi\.pass|wifi\.pwd|bridge\.secret|pin)\s+\S+"""
     )
 
     fun appLine(
@@ -135,7 +135,7 @@ object DiagnosticReport {
                 val targetPart = if (target.isNotEmpty()) ", $target" else ""
                 val protoName = if (mcrs.version >= 4) "MCEP" else "MCRS"
                 val detail = if (mcrs.version >= 4) "${mcrs.features.size} features" else "caps 0x${mcrs.caps.toString(16)}"
-                lines.add("meshcore-rs: ${mcrs.productVersion} ($build), $protoName v${mcrs.version}$targetPart, $detail")
+                lines.add("ommesh-fw: ${mcrs.productVersion} ($build), $protoName v${mcrs.version}$targetPart, $detail")
             }
             val repeat = when (device.repeatEnabled) {
                 null -> "unknown"

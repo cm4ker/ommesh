@@ -10,8 +10,8 @@ use meshcore_protocol::codes::{
     ADV_TYPE_CHAT, ADV_TYPE_REPEATER, ADV_TYPE_ROOM, CONTACT_FLAG_FAVOURITE, OUT_PATH_UNKNOWN,
 };
 use meshcore_protocol::mcrs::{
-    parse_catchup_status, parse_spooler_acl, parse_spooler_stats, CatchupStatus, SpoolerStats,
-    FEAT_SPOOLER,
+    is_meshcore_rs_version, parse_catchup_status, parse_spooler_acl, parse_spooler_stats,
+    CatchupStatus, SpoolerStats, FEAT_SPOOLER,
 };
 use meshcore_session::session::AlertStatus;
 use meshcore_session::{
@@ -1141,13 +1141,20 @@ impl AppState {
 
     pub fn console_suggestions(&self) -> Suggestions {
         let (target, ctx) = match &self.console_target {
-            ConsoleTarget::OwnRadio => (
-                CliTarget::Radio,
-                CliContext {
-                    mcrs: self.snapshot.mcrs.clone(),
-                    is_rs: self.snapshot.mcrs.is_some(),
-                },
-            ),
+            ConsoleTarget::OwnRadio => {
+                let fw = self
+                    .snapshot
+                    .device_info
+                    .as_ref()
+                    .map(|d| d.firmware_version.as_str());
+                (
+                    CliTarget::Radio,
+                    CliContext {
+                        mcrs: self.snapshot.mcrs.clone(),
+                        is_rs: self.snapshot.mcrs.is_some() || is_meshcore_rs_version(fw),
+                    },
+                )
+            }
             ConsoleTarget::Node { key_hex, .. } => {
                 let mcrs = self.snapshot.node_mcrs.get(key_hex).map(|r| {
                     meshcore_protocol::mcrs::McrsInfo {
@@ -1157,10 +1164,15 @@ impl AppState {
                         counter: r.counter,
                         caps: r.caps,
                         product_version: r.product_version.clone(),
-                        features: Vec::new(),
+                        features: r.features.clone(),
                     }
                 });
-                let is_rs = mcrs.is_some();
+                let owner_fw = self
+                    .snapshot
+                    .owner_info
+                    .get(key_hex)
+                    .map(|o| o.firmware.as_str());
+                let is_rs = mcrs.is_some() || is_meshcore_rs_version(owner_fw);
                 (CliTarget::Node, CliContext { mcrs, is_rs })
             }
         };

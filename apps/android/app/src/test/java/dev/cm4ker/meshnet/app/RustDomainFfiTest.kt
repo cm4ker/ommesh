@@ -8,6 +8,8 @@ import dev.cm4ker.meshnet.app.model.ContactRecord
 import dev.cm4ker.meshnet.app.model.DeviceInfo
 import dev.cm4ker.meshnet.app.model.DomainHelpers
 import dev.cm4ker.meshnet.app.model.LoginRecord
+import dev.cm4ker.meshnet.app.model.McepFeature
+import dev.cm4ker.meshnet.app.model.McepFeatures
 import dev.cm4ker.meshnet.app.model.McrsInfo
 import dev.cm4ker.meshnet.app.model.MessageDirection
 import dev.cm4ker.meshnet.app.model.MessageRecord
@@ -262,15 +264,51 @@ class RustDomainFfiTest {
         assertTrue("Admin password must be masked: $maskedAdmin", !maskedAdmin.contains("supersecret"))
         val maskedGuest = CliCatalog.maskSensitive("set guest.password guestpass")
         assertTrue("Guest password must be masked: $maskedGuest", !maskedGuest.contains("guestpass"))
+        val maskedRo = CliCatalog.maskSensitive("set ro.password readonlypw")
+        assertTrue("RO password must be masked: $maskedRo", !maskedRo.contains("readonlypw"))
         val maskedWifi = CliCatalog.maskSensitive("set wifi.pwd wifipass")
         assertTrue("Wi-Fi password must be masked: $maskedWifi", !maskedWifi.contains("wifipass"))
         val maskedPin = CliCatalog.maskSensitive("set pin 654321")
         assertTrue("PIN must be masked: $maskedPin", !maskedPin.contains("654321"))
         assertEquals("get radio", CliCatalog.maskSensitive("get radio"))
 
+        assertTrue(CliCatalog.isDangerous("spooler format"))
+        assertTrue(CliCatalog.isDangerous("spooler clear"))
+        assertTrue(CliCatalog.isDangerous("room.clear"))
+        assertTrue(CliCatalog.isDangerous("set ro.password secret"))
+        assertFalse(CliCatalog.isDangerous("spooler stats"))
+
         val mcrs = McrsInfo(version = 1, caps = 1L shl 16)
         val rsCommands = CliCatalog.commandsFor(CliTarget.RADIO, isRs = true, mcrs = mcrs)
         assertTrue(rsCommands.isNotEmpty())
+
+        // MCEP v4 features must survive Kotlin -> Rust UniFFI JSON serialization.
+        val spoolerMcrs = McrsInfo(
+            version = 4,
+            board = 1,
+            role = 1,
+            counter = 410,
+            caps = (1L shl 4) or (1L shl 6),
+            productVersion = "ommesh-fw 0.14.0",
+            features = listOf(McepFeature(id = McepFeatures.SPOOLER, version = 2))
+        )
+        val nodeCmds = CliCatalog.commandsFor(CliTarget.NODE, isRs = true, mcrs = spoolerMcrs).map { it.text }
+        assertTrue("Expected spooler stats via MCEP v4 features", nodeCmds.contains("spooler stats"))
+        assertTrue("Expected mcep command on MCEP v4", nodeCmds.contains("mcep"))
+        assertTrue("Expected batt.cutoff via ADC cap", nodeCmds.contains("get batt.cutoff"))
+
+        val alertsMcrs = McrsInfo(
+            version = 4,
+            board = 1,
+            role = 2,
+            counter = 410,
+            caps = 1L shl 0,
+            productVersion = "ommesh-fw 0.14.0",
+            features = listOf(McepFeature(id = McepFeatures.ALERTS, version = 1))
+        )
+        val radioCmds = CliCatalog.commandsFor(CliTarget.RADIO, isRs = true, mcrs = alertsMcrs).map { it.text }
+        assertTrue("Expected alert command via FEAT_ALERTS", radioCmds.contains("alert"))
+        assertFalse("alert.tone requires FEAT_ALERT_PIEZO", radioCmds.contains("set alert.tone "))
     }
 
     @Test

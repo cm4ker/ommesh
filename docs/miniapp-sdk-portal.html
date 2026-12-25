@@ -493,7 +493,7 @@ const DOCS = [
       { name: "viewport", type: "MiniAppViewport", ru: "`width`, `height`, `safeBottom`, `keyboardHeight`, `keyboardOpen`, `mobile`.", en: "`width`, `height`, `safeBottom`, `keyboardHeight`, `keyboardOpen`, `mobile`." },
       { name: "initialActivityId", type: "string | null", ru: "ID активности, если пользователь открыл приложение из уведомления или хаба.", en: "Activity ID passed when launched from a notification or Apps hub." }
     ],
-    code: `const { radio, viewport, locale } = app.context;\nif (!radio.supportsPeerData) {\n  console.warn("Connect a meshcore-rs v2 companion radio");\n}`
+    code: `const { radio, viewport, locale } = app.context;\nif (!radio.supportsPeerData) {\n  console.warn("Connect an ommesh-fw (MCEP) companion radio");\n}`
   },
   {
     id: "peers.list", group: "Peers", perm: null, preset: "p2p",

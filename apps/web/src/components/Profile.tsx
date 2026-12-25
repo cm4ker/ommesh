@@ -282,9 +282,13 @@ export function Profile({ contactKey, chrome, sheet = false }: { contactKey: str
         ) : null}
         {nodeMcrs ? (
           <InfoRow label={t("mesh.profile.mcrs")}>
-            {nodeMcrs.counter > 0
-              ? t("radio.advanced.mcrsBuild", { product: nodeMcrs.productVersion, counter: nodeMcrs.counter, version: nodeMcrs.version })
-              : t("radio.advanced.mcrsLocal", { product: nodeMcrs.productVersion, version: nodeMcrs.version })}
+            {nodeMcrs.version >= 4
+              ? nodeMcrs.counter > 0
+                ? t("radio.advanced.mcepBuild", { product: nodeMcrs.productVersion, counter: nodeMcrs.counter, version: nodeMcrs.version, features: nodeMcrs.features?.length ?? 0 })
+                : t("radio.advanced.mcepLocal", { product: nodeMcrs.productVersion, version: nodeMcrs.version, features: nodeMcrs.features?.length ?? 0 })
+              : nodeMcrs.counter > 0
+                ? t("radio.advanced.mcrsBuild", { product: nodeMcrs.productVersion, counter: nodeMcrs.counter, version: nodeMcrs.version })
+                : t("radio.advanced.mcrsLocal", { product: nodeMcrs.productVersion, version: nodeMcrs.version })}
           </InfoRow>
         ) : null}
         {login?.firmwareLevel != null ? <InfoRow label={t("mesh.profile.firmwareLevel")}>{login.firmwareLevel}</InfoRow> : null}

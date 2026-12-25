@@ -855,17 +855,35 @@ fun NodeProfileScreen(
                         )
                     }
                     if (nodeMcrs != null) {
-                        val mcrsStr = if (nodeMcrs.counter > 0L) {
+                        val product = nodeMcrs.productVersion.ifBlank { "ommesh-fw" }
+                        val mcrsStr = if (nodeMcrs.version >= 4) {
+                            if (nodeMcrs.counter > 0L) {
+                                i18n(
+                                    "radio.advanced.mcepBuild",
+                                    "product" to product,
+                                    "counter" to nodeMcrs.counter,
+                                    "version" to nodeMcrs.version,
+                                    "features" to nodeMcrs.features.size
+                                )
+                            } else {
+                                i18n(
+                                    "radio.advanced.mcepLocal",
+                                    "product" to product,
+                                    "version" to nodeMcrs.version,
+                                    "features" to nodeMcrs.features.size
+                                )
+                            }
+                        } else if (nodeMcrs.counter > 0L) {
                             i18n(
                                 "radio.advanced.mcrsBuild",
-                                "product" to nodeMcrs.productVersion,
+                                "product" to product,
                                 "counter" to nodeMcrs.counter,
                                 "version" to nodeMcrs.version
                             )
                         } else {
                             i18n(
                                 "radio.advanced.mcrsLocal",
-                                "product" to nodeMcrs.productVersion,
+                                "product" to product,
                                 "version" to nodeMcrs.version
                             )
                         }

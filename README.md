@@ -210,7 +210,7 @@ App artwork has one source: `apps/web/public/icon.svg`. After changing it, run `
 <details>
 <summary><strong>Protocol compatibility and local storage</strong></summary>
 
-- Protocol opcodes and frame layouts follow MeshCore firmware's `examples/companion_radio/MyMesh.cpp`, **v1.17.1, protocol version 13**. The client announces protocol version **3**, which adds SNR to message frames. Unknown frames are logged rather than treated as fatal errors.
+- Protocol opcodes and frame layouts follow MeshCore firmware's `examples/companion_radio/MyMesh.cpp`, **v1.18, protocol version 14**, plus **`ommesh-fw` MCEP v4** extensions (companion alerts, offline Spooler / MCSP v2.3 archive catch-up, and reliable binary `peerData` P2P datagrams). The client announces protocol version **3**, which adds SNR to message frames. Unknown frames are logged rather than treated as fatal errors.
 - Serial and TCP use `'<'` / `'>'` framing, a little-endian length and a payload. BLE sends one frame per write or notification over the Nordic UART service.
 - Message history lives on the client, per radio. The radio retains only messages that have not yet been read.
 - Remembered node passwords use the system credential store on desktop, secure storage on mobile and browser storage in the web client.

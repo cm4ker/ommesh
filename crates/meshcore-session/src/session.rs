@@ -15403,8 +15403,12 @@ fn mask_cli_command(cmd: &str) -> String {
     for prefix in [
         "password ",
         "set guest.password ",
-        "set prv.key ",
+        "room set guest.password ",
+        "set ro.password ",
         "set wifi.pwd ",
+        "set prv.key ",
+        "set bridge.secret ",
+        "set pin ",
     ] {
         if lower.starts_with(prefix) && cmd.len() > prefix.len() {
             let arg = &cmd[prefix.len()..];

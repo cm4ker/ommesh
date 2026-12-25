@@ -91,6 +91,12 @@ ommesh --demo node neighbours "Hill Repeater" --all
 ommesh --demo route ping "Hill Repeater" --rounds 3
 ommesh --demo survey regions
 
+# Offline archive (Spooler) & companion catch-up
+ommesh --demo catchup status
+ommesh --demo catchup start "Hill Repeater"
+ommesh --demo spooler stats "Hill Repeater"
+ommesh --demo spooler acl "Hill Repeater" list
+
 # Radio admin, backups & offline RF tools
 ommesh --demo radio stats
 ommesh --demo radio wifi status

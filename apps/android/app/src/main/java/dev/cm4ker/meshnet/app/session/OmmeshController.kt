@@ -3194,7 +3194,7 @@ class OmmeshController(
     }
 
     fun requestNodeMcrs(publicKeyHex: String) {
-        appendLog("Запрос сведений meshcore-rs: ${publicKeyHex.take(8)}")
+        appendLog("Запрос сведений ommesh-fw: ${publicKeyHex.take(8)}")
         sessionHandler.post {
             executeOnWorker(requireSession().requestNodeMcrs(publicKeyHex, System.currentTimeMillis()))
         }

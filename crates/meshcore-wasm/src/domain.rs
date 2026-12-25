@@ -510,6 +510,11 @@ pub fn cli_mask_sensitive_command(command: &str) -> String {
     cli::mask_sensitive_command(command)
 }
 
+#[wasm_bindgen(js_name = cliIsDangerousCommand)]
+pub fn cli_is_dangerous_command(command: &str) -> bool {
+    cli::is_dangerous_command(command)
+}
+
 // ---- Mini-Apps (.omapp & Remote Catalog + SHA-256) ----
 
 #[wasm_bindgen(js_name = sha256Hex)]

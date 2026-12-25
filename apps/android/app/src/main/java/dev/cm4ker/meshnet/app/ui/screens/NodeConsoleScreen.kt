@@ -133,13 +133,13 @@ internal fun inferRemoteIsRs(
         val lowerReply = reply.lowercase(Locale.ROOT)
         val cmd = entry.command.trim().lowercase(Locale.ROOT)
         if (lowerReply.contains("ommesh-fw")) return true
-        if ((cmd == "ver" || cmd == "fw" || cmd == "fw info" || cmd == "mcrs") &&
+        if ((cmd == "ver" || cmd == "fw" || cmd == "fw info" || cmd == "mcrs" || cmd == "mcep" || cmd == "mcep features") &&
             (lowerReply.contains("-rs") || lowerReply.contains("mcrs") || lowerReply.contains("mcep"))
         ) {
             return true
         }
-        val isFwOrMcrsCmd = cmd == "fw" || cmd == "mcrs" ||
-            cmd.startsWith("fw ") || cmd.startsWith("get fw.") || cmd.startsWith("set fw.")
+        val isFwOrMcrsCmd = cmd == "fw" || cmd == "mcrs" || cmd == "mcep" ||
+            cmd.startsWith("mcep ") || cmd.startsWith("fw ") || cmd.startsWith("get fw.") || cmd.startsWith("set fw.")
         if (isFwOrMcrsCmd && entry.status == "done" &&
             !lowerReply.startsWith("unknown") && !lowerReply.startsWith("error: unknown")
         ) {

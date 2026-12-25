@@ -3301,17 +3301,35 @@ internal fun AdvancedSubPage(
                 }
                 snapshot.mcrs?.let { m ->
                     OmmeshRowDivider()
-                    val mcrsVal = (if (m.counter > 0L) {
+                    val product = m.productVersion.ifBlank { "ommesh-fw" }
+                    val mcrsVal = (if (m.version >= 4) {
+                        if (m.counter > 0L) {
+                            i18n(
+                                "radio.advanced.mcepBuild",
+                                "product" to product,
+                                "counter" to m.counter,
+                                "version" to m.version,
+                                "features" to m.features.size
+                            )
+                        } else {
+                            i18n(
+                                "radio.advanced.mcepLocal",
+                                "product" to product,
+                                "version" to m.version,
+                                "features" to m.features.size
+                            )
+                        }
+                    } else if (m.counter > 0L) {
                         i18n(
                             "radio.advanced.mcrsBuild",
-                            "product" to m.productVersion.ifBlank { "meshcore-rs" },
+                            "product" to product,
                             "counter" to m.counter,
                             "version" to m.version
                         )
                     } else {
                         i18n(
                             "radio.advanced.mcrsLocal",
-                            "product" to m.productVersion.ifBlank { "meshcore-rs" },
+                            "product" to product,
                             "version" to m.version
                         )
                     }).replace(" · ", " ·\u00A0")

@@ -1,13 +1,14 @@
 //! Shared MeshCore CLI command catalog, autocomplete, history stepping, and command preparation.
 //!
 //! Matched 1-to-1 with `apps/web/src/lib/cli.ts` (upstream `CommonCLI.cpp`, `simple_repeater`,
-//! MeshCoreTel, companion `handleCommand`, and `meshcore-rs` MCRS extensions).
+//! MeshCoreTel, companion `handleCommand`, and `ommesh-fw` MCEP / legacy `meshcore-rs` extensions).
 
 use std::collections::HashSet;
 
 use meshcore_protocol::mcrs::{
-    has_mcrs_cap, has_mcrs_version, McrsInfo, CAP_ADC_MULT, CAP_BLE_OTA, CAP_BUZZER, CAP_GPS,
-    CAP_LED, CAP_MQTT, CAP_OTA, CAP_POWERSAVING, CAP_SCREEN, CAP_TIME_SYNC, CAP_WIFI, CAP_WIFI_OTA,
+    has_feature, has_mcrs_cap, has_mcrs_version, McrsInfo, CAP_ADC_MULT, CAP_BLE_OTA, CAP_BUZZER,
+    CAP_GPS, CAP_LED, CAP_MQTT, CAP_OTA, CAP_POWERSAVING, CAP_ROOM, CAP_SCREEN, CAP_TIME_SYNC,
+    CAP_WIFI, CAP_WIFI_OTA, FEAT_ALERTS, FEAT_ALERT_PIEZO, FEAT_ALERT_REMINDER, FEAT_SPOOLER,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,8 @@ pub struct CliCommand {
     pub mcrs: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cap: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feat: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +155,7 @@ struct SettingDef {
     values: Option<&'static [&'static str]>,
     mcrs: Option<u8>,
     cap: Option<u32>,
+    feat: Option<u8>,
 }
 
 struct PlainDef {
@@ -162,6 +166,7 @@ struct PlainDef {
     values: Option<&'static [&'static str]>,
     mcrs: Option<u8>,
     cap: Option<u32>,
+    feat: Option<u8>,
 }
 
 const ONOFF: &[&str] = &["on", "off"];
@@ -183,8 +188,19 @@ const FW_CHANNEL_VALS: &[&str] = &["stable", "dev"];
 const AUTO_ONLY: &[&str] = &["auto"];
 const TIME_SYNC_VALS: &[&str] = &["off", "listen", "auto"];
 const SCREEN_VALS: &[&str] = &["auto", "manual", "off"];
+const SCREEN_ACTION_VALS: &[&str] = &["wake", "next", "prev", "clear", "page "];
+const SCREEN_HOME_NODE_VALS: &[&str] = &["home", "nodes", "stats", "radio", "power", "archive"];
+const SCREEN_HOME_RADIO_VALS: &[&str] = &["home", "msgs", "nodes", "radio", "gps", "ota", "advert"];
 const DEFAULT_ONLY: &[&str] = &["default"];
 const OFF_ONLY: &[&str] = &["off"];
+const OFF_DEFAULT: &[&str] = &["off", "default"];
+const BLE_VALS: &[&str] = &["on", "off", "status", "diag", "log"];
+const MAX_RESEND_VALS: &[&str] = &["0", "1", "2", "3"];
+const WIFI_RATE_VALS: &[&str] = &["1", "6"];
+const ALERT_LED_VALS: &[&str] = &["off", "stock", "ext"];
+const ALERT_TONE_VALS: &[&str] = &["off", "single", "bridge"];
+const ALERT_PATTERN_VALS: &[&str] = &["tiny", "two", "three"];
+const SPOOLER_VALS: &[&str] = &["on", "off", "mode public", "mode acl"];
 
 const fn s(
     key: &'static str,
@@ -205,6 +221,31 @@ const fn s(
         values,
         mcrs,
         cap,
+        feat: None,
+    }
+}
+
+const fn sf(
+    key: &'static str,
+    group: CliGroup,
+    read: Option<&'static str>,
+    write: Option<&'static str>,
+    arg: Option<&'static str>,
+    values: Option<&'static [&'static str]>,
+    mcrs: Option<u8>,
+    cap: Option<u32>,
+    feat: u8,
+) -> SettingDef {
+    SettingDef {
+        key,
+        group,
+        read,
+        write,
+        arg,
+        values,
+        mcrs,
+        cap,
+        feat: Some(feat),
     }
 }
 
@@ -225,6 +266,29 @@ const fn p(
         values,
         mcrs,
         cap,
+        feat: None,
+    }
+}
+
+const fn pf(
+    text: &'static str,
+    about: &'static str,
+    group: CliGroup,
+    arg: Option<&'static str>,
+    values: Option<&'static [&'static str]>,
+    mcrs: Option<u8>,
+    cap: Option<u32>,
+    feat: u8,
+) -> PlainDef {
+    PlainDef {
+        text,
+        about,
+        group,
+        arg,
+        values,
+        mcrs,
+        cap,
+        feat: Some(feat),
     }
 }
 
@@ -390,6 +454,10 @@ const RADIO_PLAIN: &[PlainDef] = &[
 ];
 
 const MCRS_SHARED_SETTINGS: &[SettingDef] = &[
+    s("features", CliGroup::Node, Some("cli.about.features"), None, None, None, Some(4), None),
+    s("freq", CliGroup::Radio, None, Some("cli.about.freq.set"), Some("node.cli.freq"), None, Some(1), None),
+    s("max.resend", CliGroup::Repeat, Some("cli.about.max.resend"), Some("cli.about.max.resend.set"), Some("node.cli.maxResend"), Some(MAX_RESEND_VALS), Some(1), None),
+    s("advert.loc", CliGroup::Where, Some("cli.about.advert.loc"), Some("cli.about.advert.loc.set"), None, Some(GPS_ADVERT_VALS), Some(1), None),
     s("fw.auto", CliGroup::Updates, Some("cli.about.fw.auto"), Some("cli.about.fw.auto.set"), None, Some(FW_AUTO_VALS), Some(1), None),
     s("fw.channel", CliGroup::Updates, Some("cli.about.fw.channel"), Some("cli.about.fw.channel.set"), None, Some(FW_CHANNEL_VALS), Some(1), None),
     s("fw.source", CliGroup::Updates, Some("cli.about.fw.source"), Some("cli.about.fw.source.set"), Some("node.cli.fwSource"), Some(AUTO_ONLY), Some(1), None),
@@ -397,13 +465,23 @@ const MCRS_SHARED_SETTINGS: &[SettingDef] = &[
     s("fw.root", CliGroup::Updates, Some("cli.about.fw.root"), Some("cli.about.fw.root.set"), Some("node.cli.fwKeys"), None, Some(1), None),
     s("fw.owner", CliGroup::Updates, Some("cli.about.fw.owner"), Some("cli.about.fw.owner.set"), Some("node.cli.fwKeys"), None, Some(1), None),
     s("wifi.ps", CliGroup::Net, Some("cli.about.wifi.ps"), Some("cli.about.wifi.ps.set"), None, Some(ONOFF), Some(1), Some(CAP_WIFI)),
+    s("ble.name", CliGroup::Net, Some("cli.about.ble.name"), Some("cli.about.ble.name.set"), Some("node.cli.bleName"), None, Some(1), None),
+    s("ble.enabled", CliGroup::Net, Some("cli.about.ble.enabled"), Some("cli.about.ble.enabled.set"), None, Some(ONOFF), Some(1), None),
     s("time.status", CliGroup::Node, Some("cli.about.time.status"), None, None, None, Some(1), Some(CAP_TIME_SYNC)),
     s("time.sync", CliGroup::Node, Some("cli.about.time.sync"), Some("cli.about.time.sync.set"), None, Some(TIME_SYNC_VALS), Some(1), Some(CAP_TIME_SYNC)),
+    s("batt.cutoff", CliGroup::Power, Some("cli.about.batt.cutoff"), Some("cli.about.batt.cutoff.set"), Some("node.cli.battCutoff"), Some(OFF_DEFAULT), Some(1), Some(CAP_ADC_MULT)),
+    s("batt.resume", CliGroup::Power, Some("cli.about.batt.resume"), Some("cli.about.batt.resume.set"), Some("node.cli.battResume"), Some(OFF_DEFAULT), Some(1), Some(CAP_ADC_MULT)),
+    s("batt.sleep", CliGroup::Power, Some("cli.about.batt.sleep"), Some("cli.about.batt.sleep.set"), Some("node.cli.battSleep"), Some(DEFAULT_ONLY), Some(1), Some(CAP_ADC_MULT)),
+    s("adc.multiplier.unit", CliGroup::Power, Some("cli.about.adc.multiplier.unit"), None, None, None, Some(1), Some(CAP_ADC_MULT)),
+    s("adc.multiplier.lsb", CliGroup::Power, None, Some("cli.about.adc.multiplier.lsb.set"), Some("node.cli.adcMultiplierLsb"), None, Some(1), Some(CAP_ADC_MULT)),
     s("screen", CliGroup::Power, Some("cli.about.screen"), Some("cli.about.screen.set"), None, Some(SCREEN_VALS), Some(1), Some(CAP_SCREEN)),
+    s("screen.timeout", CliGroup::Power, Some("cli.about.screen.timeout"), Some("cli.about.screen.timeout.set"), Some("node.cli.screenTimeout"), None, Some(1), Some(CAP_SCREEN)),
     s("led", CliGroup::Power, Some("cli.about.led"), Some("cli.about.led.set"), None, Some(ONOFF), Some(1), Some(CAP_LED)),
 ];
 
 const MCRS_SHARED_PLAIN: &[PlainDef] = &[
+    p("mcep", "cli.about.mcep", CliGroup::Node, None, None, Some(4), None),
+    p("mcep features", "cli.about.mcepFeatures", CliGroup::Node, None, None, Some(4), None),
     p("mcrs", "cli.about.mcrs", CliGroup::Node, None, None, Some(1), None),
     p("fw", "cli.about.fw", CliGroup::Updates, None, None, Some(1), None),
     p("fw info", "cli.about.fwInfo", CliGroup::Updates, None, None, Some(1), None),
@@ -414,7 +492,19 @@ const MCRS_SHARED_PLAIN: &[PlainDef] = &[
     p("fw cancel", "cli.about.fwCancel", CliGroup::Updates, None, None, Some(1), None),
     p("fw rollback", "cli.about.fwRollback", CliGroup::Updates, None, None, Some(1), Some(CAP_OTA)),
     p("fw tcp", "cli.about.fwTcp", CliGroup::Updates, None, None, Some(1), Some(CAP_WIFI)),
+    p("wifi status", "cli.about.wifiStatus", CliGroup::Net, None, None, Some(1), Some(CAP_WIFI)),
+    p("wifi sta ", "cli.about.wifiSta", CliGroup::Net, Some("node.cli.wifiSta"), None, Some(1), Some(CAP_WIFI)),
+    p("wifi stop", "cli.about.wifiStop", CliGroup::Net, None, None, Some(1), Some(CAP_WIFI)),
     p("wifi ps ", "cli.about.wifiPs", CliGroup::Net, None, Some(ZERO_ONE), Some(1), Some(CAP_WIFI)),
+    p("wifi diag", "cli.about.wifiDiag", CliGroup::Net, None, None, Some(1), Some(CAP_WIFI)),
+    p("wifi rate ", "cli.about.wifiRate", CliGroup::Net, None, Some(WIFI_RATE_VALS), Some(1), Some(CAP_WIFI)),
+    p("ble ", "cli.about.ble", CliGroup::Net, None, Some(BLE_VALS), Some(1), None),
+    p("screen ", "cli.about.screenAction", CliGroup::Power, Some("node.cli.screenAction"), Some(SCREEN_ACTION_VALS), Some(1), Some(CAP_SCREEN)),
+    p("gps period", "cli.about.gpsPeriod", CliGroup::Where, None, None, Some(1), Some(CAP_GPS)),
+    p("gps period ", "cli.about.gpsPeriod.set", CliGroup::Where, Some("node.cli.gpsPeriod"), None, Some(1), Some(CAP_GPS)),
+    p("gps firstfix", "cli.about.gpsFirstfix", CliGroup::Where, None, None, Some(1), Some(CAP_GPS)),
+    p("gps firstfix ", "cli.about.gpsFirstfix.set", CliGroup::Where, Some("node.cli.gpsFirstfix"), None, Some(1), Some(CAP_GPS)),
+    p("gps once", "cli.about.gpsOnce", CliGroup::Where, None, None, Some(1), Some(CAP_GPS)),
     p("time sync", "cli.about.timeSync", CliGroup::Node, None, None, Some(1), Some(CAP_TIME_SYNC)),
     p("sensor scan", "cli.about.sensorScan", CliGroup::Sensors, None, None, Some(1), None),
 ];
@@ -428,37 +518,78 @@ const MCRS_NODE_EXTRA_SETTINGS: &[SettingDef] = &[
     s("dyncr", CliGroup::Radio, Some("cli.about.dyncr"), Some("cli.about.dyncr.set"), None, Some(ONOFF), Some(1), None),
     s("seen.size", CliGroup::Repeat, Some("cli.about.seen.size"), Some("cli.about.seen.size.set"), Some("node.cli.seenSize"), Some(DEFAULT_ONLY), Some(1), None),
     s("flood.ttl", CliGroup::Repeat, Some("cli.about.flood.ttl"), Some("cli.about.flood.ttl.set"), Some("node.cli.floodTtl"), Some(OFF_ONLY), Some(1), None),
+    s("ro.password", CliGroup::Access, Some("cli.about.ro.password"), Some("cli.about.ro.password.set"), Some("node.cli.roPassword"), None, Some(1), None),
+    s("acl", CliGroup::Access, Some("cli.about.acl"), None, None, None, Some(1), None),
     s("room", CliGroup::Node, Some("cli.about.room"), Some("cli.about.room.set"), None, Some(ONOFF), Some(1), None),
+    s("screen.home", CliGroup::Power, Some("cli.about.screen.home"), Some("cli.about.screen.home.set"), Some("node.cli.screenHome"), Some(SCREEN_HOME_NODE_VALS), Some(1), Some(CAP_SCREEN)),
     s("buzzer", CliGroup::Power, Some("cli.about.buzzer"), Some("cli.about.buzzer.set"), None, Some(ONOFF), Some(1), Some(CAP_BUZZER)),
     s("mqtt.status", CliGroup::Net, Some("cli.about.mqtt.status"), None, None, None, Some(1), Some(CAP_MQTT)),
     s("mqtt.ommesh", CliGroup::Net, Some("cli.about.mqtt.ommesh"), Some("cli.about.mqtt.ommesh.set"), None, Some(ONOFF), Some(1), Some(CAP_MQTT)),
+    sf("spooler", CliGroup::Node, Some("cli.about.spooler"), Some("cli.about.spooler.set"), None, Some(SPOOLER_VALS), Some(1), None, FEAT_SPOOLER),
 ];
 
 const MCRS_NODE_EXTRA_PLAIN: &[PlainDef] = &[
     p("fw ble", "cli.about.fwBle", CliGroup::Updates, None, None, Some(1), Some(CAP_BLE_OTA)),
+    p("fw ble open", "cli.about.fwBleOpen", CliGroup::Updates, None, None, Some(1), Some(CAP_BLE_OTA)),
+    p("fw ble stop", "cli.about.fwBleStop", CliGroup::Updates, None, None, Some(1), Some(CAP_BLE_OTA)),
     p("fw wifi", "cli.about.fwWifi", CliGroup::Updates, None, None, Some(1), Some(CAP_WIFI_OTA)),
+    p("fw confirm", "cli.about.fwConfirm", CliGroup::Updates, None, None, Some(1), Some(CAP_OTA)),
+    p("neighbors.clear", "cli.about.neighborsClear", CliGroup::Advert, None, None, Some(1), None),
+    p("room.post ", "cli.about.roomPost", CliGroup::Node, Some("node.cli.roomPost"), None, Some(1), Some(CAP_ROOM)),
+    p("room.stats", "cli.about.roomStats", CliGroup::Node, None, None, Some(1), Some(CAP_ROOM)),
+    p("room.clear", "cli.about.roomClear", CliGroup::Node, None, None, Some(1), Some(CAP_ROOM)),
+    p("time beacon", "cli.about.timeBeaconNow", CliGroup::Node, None, None, Some(1), Some(CAP_WIFI)),
     p("powersaving stats", "cli.about.powersavingStats", CliGroup::Power, None, None, Some(1), Some(CAP_POWERSAVING)),
+    p("wifi espnow", "cli.about.wifiEspnow", CliGroup::Net, None, None, Some(1), Some(CAP_WIFI)),
+    p("sensors", "cli.about.sensors", CliGroup::Sensors, None, None, Some(1), None),
+    p("telemetry", "cli.about.telemetry", CliGroup::Sensors, None, None, Some(1), None),
+    p("stats", "cli.about.stats", CliGroup::Node, None, None, Some(1), None),
+    p("stats-core", "cli.about.statsCore", CliGroup::Node, None, None, Some(1), None),
+    p("stats-radio", "cli.about.statsRadio", CliGroup::Node, None, None, Some(1), None),
+    p("stats-packets", "cli.about.statsPackets", CliGroup::Node, None, None, Some(1), None),
     p("sensor add ", "cli.about.sensorAdd", CliGroup::Sensors, Some("node.cli.sensorAdd"), None, Some(1), None),
     p("sensor del ", "cli.about.sensorDel", CliGroup::Sensors, Some("node.cli.sensorDel"), None, Some(1), None),
     p("gps interval", "cli.about.gpsInterval", CliGroup::Where, None, None, Some(1), Some(CAP_GPS)),
     p("gps interval ", "cli.about.gpsInterval.set", CliGroup::Where, Some("node.cli.gpsInterval"), None, Some(1), Some(CAP_GPS)),
+    pf("spooler stats", "cli.about.spoolerStats", CliGroup::Node, None, None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler ttl ", "cli.about.spoolerTtl", CliGroup::Node, Some("node.cli.spoolerTtl"), None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler format", "cli.about.spoolerFormat", CliGroup::Node, None, None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler clear", "cli.about.spoolerClear", CliGroup::Node, None, None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler acl list", "cli.about.spoolerAclList", CliGroup::Node, None, None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler acl add ", "cli.about.spoolerAclAdd", CliGroup::Node, Some("node.cli.publicKey64"), None, Some(1), None, FEAT_SPOOLER),
+    pf("spooler acl del ", "cli.about.spoolerAclDel", CliGroup::Node, Some("node.cli.publicKey64"), None, Some(1), None, FEAT_SPOOLER),
 ];
 
 const MCRS_RADIO_EXTRA_SETTINGS: &[SettingDef] = &[
+    s("prefs.status", CliGroup::Node, Some("cli.about.prefs.status"), None, None, None, Some(1), None),
     s("rtpath", CliGroup::Repeat, Some("cli.about.rtpath"), Some("cli.about.rtpath.set"), None, Some(ONOFF), Some(1), None),
     s("flood.guard", CliGroup::Repeat, Some("cli.about.flood.guard"), Some("cli.about.flood.guard.set"), None, Some(ONOFF), Some(1), None),
+    s("screen.home", CliGroup::Power, Some("cli.about.screen.home"), Some("cli.about.screen.home.set"), Some("node.cli.screenHome"), Some(SCREEN_HOME_RADIO_VALS), Some(1), Some(CAP_SCREEN)),
     s("ui.show_clock", CliGroup::Power, Some("cli.about.ui.show_clock"), Some("cli.about.ui.show_clock.set"), None, Some(ZERO_ONE), Some(1), Some(CAP_SCREEN)),
     s("advert.interval", CliGroup::Where, Some("cli.about.advert.interval"), Some("cli.about.advert.interval.set"), Some("node.cli.advertInterval"), None, Some(1), None),
     s("flood.advert.interval", CliGroup::Where, Some("cli.about.flood.advert.interval"), Some("cli.about.flood.advert.interval.set"), Some("node.cli.floodAdvertInterval"), None, Some(1), None),
     s("adc.multiplier", CliGroup::Power, Some("cli.about.adc.multiplier"), Some("cli.about.adc.multiplier.set"), Some("node.cli.adcMultiplier"), None, Some(1), Some(CAP_ADC_MULT)),
     s("wifi.enabled", CliGroup::Net, Some("cli.about.wifi.enabled.read"), None, None, None, Some(1), Some(CAP_WIFI)),
+    s("wifi.pwd", CliGroup::Net, Some("cli.about.wifi.pwd"), None, None, None, Some(1), Some(CAP_WIFI)),
+    sf("alert", CliGroup::Power, Some("cli.about.alert"), Some("cli.about.alert.set"), Some("node.cli.alertProfile"), None, Some(1), None, FEAT_ALERTS),
+    sf("alert.led", CliGroup::Power, Some("cli.about.alert.led"), Some("cli.about.alert.led.set"), None, Some(ALERT_LED_VALS), Some(1), None, FEAT_ALERTS),
+    sf("alert.tone", CliGroup::Power, Some("cli.about.alert.tone"), Some("cli.about.alert.tone.set"), None, Some(ALERT_TONE_VALS), Some(1), None, FEAT_ALERT_PIEZO),
+    sf("alert.pattern", CliGroup::Power, Some("cli.about.alert.pattern"), Some("cli.about.alert.pattern.set"), None, Some(ALERT_PATTERN_VALS), Some(1), None, FEAT_ALERTS),
+    sf("alert.quiet", CliGroup::Power, Some("cli.about.alert.quiet"), Some("cli.about.alert.quiet.set"), Some("node.cli.alertQuiet"), Some(OFF_ONLY), Some(1), None, FEAT_ALERTS),
+    sf("alert.reminder", CliGroup::Power, Some("cli.about.alert.reminder"), Some("cli.about.alert.reminder.set"), Some("node.cli.alertReminder"), Some(OFF_ONLY), Some(1), None, FEAT_ALERT_REMINDER),
 ];
 
 const MCRS_RADIO_EXTRA_PLAIN: &[PlainDef] = &[
+    p("prefs save", "cli.about.prefsSave", CliGroup::Node, None, None, Some(1), None),
     p("log", "cli.about.log", CliGroup::Node, None, None, Some(1), None),
     p("gps", "cli.about.gps", CliGroup::Where, None, None, Some(1), Some(CAP_GPS)),
     p("gps ", "cli.about.gps.set", CliGroup::Where, None, Some(GPS_VALS), Some(1), Some(CAP_GPS)),
     p("gps advert ", "cli.about.gpsAdvert", CliGroup::Where, None, Some(GPS_ADVERT_VALS), Some(1), None),
+    pf("alert", "cli.about.alert", CliGroup::Power, None, None, Some(1), None, FEAT_ALERTS),
+    pf("alert help", "cli.about.alertHelp", CliGroup::Power, None, None, Some(1), None, FEAT_ALERTS),
+    pf("alert test", "cli.about.alertTest", CliGroup::Power, None, None, Some(1), None, FEAT_ALERTS),
+    pf("alert stop", "cli.about.alertStop", CliGroup::Power, None, None, Some(1), None, FEAT_ALERTS),
+    pf("alert off", "cli.about.alertOff", CliGroup::Power, None, None, Some(1), None, FEAT_ALERTS),
 ];
 
 fn expand_commands(plain: &[&[PlainDef]], settings: &[&[SettingDef]]) -> Vec<CliCommand> {
@@ -473,6 +604,7 @@ fn expand_commands(plain: &[&[PlainDef]], settings: &[&[SettingDef]]) -> Vec<Cli
                 group: cmd.group,
                 mcrs: cmd.mcrs,
                 cap: cmd.cap,
+                feat: cmd.feat,
             });
         }
     }
@@ -487,6 +619,7 @@ fn expand_commands(plain: &[&[PlainDef]], settings: &[&[SettingDef]]) -> Vec<Cli
                     group: st.group,
                     mcrs: st.mcrs,
                     cap: st.cap,
+                    feat: st.feat,
                 });
             }
         }
@@ -502,6 +635,7 @@ fn expand_commands(plain: &[&[PlainDef]], settings: &[&[SettingDef]]) -> Vec<Cli
                     group: st.group,
                     mcrs: st.mcrs,
                     cap: st.cap,
+                    feat: st.feat,
                 });
             }
         }
@@ -568,6 +702,7 @@ pub fn commands_for(target: CliTarget, ctx: Option<&CliContext>) -> Vec<CliComma
         let allowed = if let Some(info) = mcrs {
             has_mcrs_version(Some(info), need)
                 && c.cap.is_none_or(|cap| has_mcrs_cap(Some(info), cap))
+                && c.feat.is_none_or(|feat| has_feature(Some(info), feat, 1))
         } else {
             need <= 1
         };
@@ -866,6 +1001,7 @@ pub fn mask_sensitive_command(command: &str) -> String {
         "password ",
         "set guest.password ",
         "room set guest.password ",
+        "set ro.password ",
         "set wifi.pwd ",
         "set prv.key ",
         "set bridge.secret ",
@@ -895,6 +1031,9 @@ pub fn is_dangerous_command(command: &str) -> bool {
         "fw wifi",
         "fw ble",
         "fw tcp",
+        "spooler format",
+        "spooler clear",
+        "room.clear",
     ] {
         if lower == exact
             || lower
@@ -910,6 +1049,7 @@ pub fn is_dangerous_command(command: &str) -> bool {
         "password ",
         "set prv.key",
         "set guest.password",
+        "set ro.password",
         "setperm ",
         "set wifi.ssid ",
         "set wifi.pwd ",
@@ -1107,5 +1247,155 @@ mod tests {
         assert!(!commands_for(CliTarget::Node, Some(&without_mqtt))
             .iter()
             .any(|c| c.text == "get mqtt.status"));
+    }
+
+    #[test]
+    fn mcep_v4_feature_gating_power_alerts_spooler_and_security() {
+        use meshcore_protocol::mcrs::McepFeature;
+
+        // Full MCEP v4 context has zero duplicate command texts on both targets.
+        let full_v4 = McrsInfo {
+            version: 4,
+            board: 1,
+            role: 1,
+            counter: 410,
+            caps: u32::MAX,
+            product_version: "ommesh-fw 0.14.0".into(),
+            features: vec![
+                McepFeature { id: FEAT_ALERTS, version: 1 },
+                McepFeature { id: FEAT_ALERT_PIEZO, version: 1 },
+                McepFeature { id: FEAT_ALERT_REMINDER, version: 1 },
+                McepFeature { id: FEAT_SPOOLER, version: 2 },
+            ],
+        };
+        for target in [CliTarget::Node, CliTarget::Radio] {
+            let all = commands_for(target, Some(&CliContext { mcrs: Some(full_v4.clone()), is_rs: true }));
+            let unique: HashSet<&str> = all.iter().map(|c| c.text.as_str()).collect();
+            assert_eq!(unique.len(), all.len(), "duplicate command in {target:?}");
+        }
+
+        // Repeater with MCEP v4 + FEAT_SPOOLER + CAP_ADC_MULT + CAP_ROOM sees spooler, batt.*, room.*, mcep, ro.password.
+        let spooler_rep = CliContext {
+            mcrs: Some(McrsInfo {
+                version: 4,
+                board: 1,
+                role: 1,
+                counter: 410,
+                caps: CAP_WIFI | CAP_ADC_MULT | CAP_ROOM | CAP_SCREEN | CAP_GPS | CAP_OTA | CAP_BLE_OTA,
+                product_version: "ommesh-fw 0.14.0".into(),
+                features: vec![McepFeature { id: FEAT_SPOOLER, version: 2 }],
+            }),
+            is_rs: true,
+        };
+        let node_cmds = commands_for(CliTarget::Node, Some(&spooler_rep));
+        for expected in [
+            "mcep",
+            "mcep features",
+            "get features",
+            "get batt.cutoff",
+            "set batt.cutoff ",
+            "get batt.resume",
+            "get batt.sleep",
+            "get adc.multiplier.unit",
+            "set adc.multiplier.lsb ",
+            "get ro.password",
+            "set ro.password ",
+            "get acl",
+            "get spooler",
+            "set spooler ",
+            "spooler stats",
+            "spooler ttl ",
+            "spooler format",
+            "spooler clear",
+            "spooler acl list",
+            "spooler acl add ",
+            "spooler acl del ",
+            "room.post ",
+            "room.stats",
+            "room.clear",
+            "fw confirm",
+            "fw ble open",
+            "fw ble stop",
+        ] {
+            assert!(
+                node_cmds.iter().any(|c| c.text == expected),
+                "missing repeater command {expected}"
+            );
+        }
+        assert!(!node_cmds.iter().any(|c| c.text.starts_with("catchup")));
+        assert!(!node_cmds.iter().any(|c| c.text == "alert"));
+
+        // Repeater WITHOUT FEAT_SPOOLER hides spooler commands.
+        let plain_rep = CliContext {
+            mcrs: Some(McrsInfo {
+                version: 4,
+                board: 7,
+                role: 1,
+                counter: 410,
+                caps: CAP_OTA,
+                product_version: "ommesh-fw 0.14.0".into(),
+                features: vec![],
+            }),
+            is_rs: true,
+        };
+        let plain_cmds = commands_for(CliTarget::Node, Some(&plain_rep));
+        assert!(!plain_cmds.iter().any(|c| c.text.contains("spooler")));
+        assert!(!plain_cmds.iter().any(|c| c.text.starts_with("get batt.")));
+        assert!(!plain_cmds.iter().any(|c| c.text.starts_with("room.")));
+
+        // Companion with FEAT_ALERTS only (like heltec-paper, no piezo/reminder) sees LED/pattern/quiet but hides alert.tone and alert.reminder.
+        let paper_comp = CliContext {
+            mcrs: Some(McrsInfo {
+                version: 4,
+                board: 6,
+                role: 2,
+                counter: 410,
+                caps: CAP_WIFI | CAP_SCREEN | CAP_ADC_MULT,
+                product_version: "ommesh-fw 0.14.0".into(),
+                features: vec![McepFeature { id: FEAT_ALERTS, version: 1 }],
+            }),
+            is_rs: true,
+        };
+        let paper_cmds = commands_for(CliTarget::Radio, Some(&paper_comp));
+        assert!(paper_cmds.iter().any(|c| c.text == "alert"));
+        assert!(paper_cmds.iter().any(|c| c.text == "get alert.led"));
+        assert!(paper_cmds.iter().any(|c| c.text == "set alert.quiet "));
+        assert!(paper_cmds.iter().any(|c| c.text == "get wifi.pwd"));
+        assert!(paper_cmds.iter().any(|c| c.text == "get prefs.status"));
+        assert!(paper_cmds.iter().any(|c| c.text == "prefs save"));
+        assert!(!paper_cmds.iter().any(|c| c.text == "get alert.tone"));
+        assert!(!paper_cmds.iter().any(|c| c.text == "get alert.reminder"));
+
+        // Companion with piezo + reminder features exposes alert.tone and alert.reminder.
+        let piezo_comp = CliContext {
+            mcrs: Some(McrsInfo {
+                version: 4,
+                board: 1,
+                role: 2,
+                counter: 410,
+                caps: CAP_SCREEN | CAP_ADC_MULT,
+                product_version: "ommesh-fw 0.14.0".into(),
+                features: vec![
+                    McepFeature { id: FEAT_ALERTS, version: 1 },
+                    McepFeature { id: FEAT_ALERT_PIEZO, version: 1 },
+                    McepFeature { id: FEAT_ALERT_REMINDER, version: 1 },
+                ],
+            }),
+            is_rs: true,
+        };
+        let piezo_cmds = commands_for(CliTarget::Radio, Some(&piezo_comp));
+        assert!(piezo_cmds.iter().any(|c| c.text == "set alert.tone "));
+        assert!(piezo_cmds.iter().any(|c| c.text == "set alert.reminder "));
+
+        // Masking and danger checks for new commands.
+        assert_eq!(mask_sensitive_command("set ro.password secret123"), "set ro.password ••••");
+        assert!(is_dangerous_command("spooler format"));
+        assert!(is_dangerous_command("spooler clear"));
+        assert!(is_dangerous_command("room.clear"));
+        assert!(is_dangerous_command("set ro.password secret"));
+        assert!(is_dangerous_command("set ro.password"));
+        assert!(is_dangerous_command("fw ble open"));
+        assert!(!is_dangerous_command("spooler stats"));
+        assert!(!is_dangerous_command("room.stats"));
     }
 }

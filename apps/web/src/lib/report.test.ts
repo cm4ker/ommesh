@@ -24,16 +24,23 @@ test("the radio's lines say how it is set up, never its name, key, position or P
   assert.match(lines, /airtime factor: 1/);
   assert.match(lines, /region: set/);
   for (const secret of ["Node-21", "a0a1", "55.75", "37.62", "123456", "msk"]) assert.ok(!lines.includes(secret), secret);
-  assert.ok(!lines.includes("meshcore-rs:"), "upstream firmware has no meshcore-rs line");
+  assert.ok(!lines.includes("ommesh-fw:"), "upstream firmware has no ommesh-fw line");
 });
 
-test("the radio's lines include meshcore-rs info when present", () => {
+test("the radio's lines include ommesh-fw info when present", () => {
   const rsState = {
     ...state,
     mcrs: { version: 1, board: 1, role: 2, counter: 168, caps: 0x203, productVersion: "0.9.0" },
   };
   const lines = radioLines(rsState).join("\n");
-  assert.match(lines, /meshcore-rs: 0\.9\.0 \(#168\), MCRS v1, heltec-v4\/companion, caps 0x203/);
+  assert.match(lines, /ommesh-fw: 0\.9\.0 \(#168\), MCRS v1, heltec-v4\/companion, caps 0x203/);
+
+  const v4State = {
+    ...state,
+    mcrs: { version: 4, board: 1, role: 2, counter: 410, caps: 0, productVersion: "ommesh-fw 0.14.0", features: [{ id: 1, version: 1 }, { id: 18, version: 1 }] },
+  };
+  const v4Lines = radioLines(v4State).join("\n");
+  assert.match(v4Lines, /ommesh-fw: ommesh-fw 0\.14\.0 \(#410\), MCEP v4, heltec-v4\/companion, 2 features/);
 });
 
 test("a command someone asked this radio to run is cut out of the log", () => {

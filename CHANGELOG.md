@@ -19,6 +19,7 @@
 - S3 attachment settings (endpoint, bucket, region, keys, public URL, path style, and enabled switch) now sync between phone and computer when **Shared settings** is enabled, while remaining excluded from exported backup files.
 
 ### Android
+- Fixed Google Play builds checking GitHub Releases and offering an incompatible GitHub APK download (#237): Play builds now set `BuildConfig.FOR_PLAY` (and also detect installs from `com.android.vending`) to hide in-app GitHub update banners, rows, and links, and diagnostic reports now tag Play builds as `android (play)`.
 - Fixed S3 photo uploads always failing with "Upload failed" on Android (#233): `BitmapFactory.decodeStream` with `inJustDecodeBounds = true` no longer aborts photo compression, small thumbnails (`<= 128×128`) are no longer recycled while returned, and S3 endpoint host/default-port normalization now matches AWS SigV4.
 - Fixed mini-app background packet processing stalling on Android and in multi-radio setups (#233): increased the headless worker timeout to 10 s with diagnostic logging, resumed paused pending queues when returning to the foreground or opening the mini-app (draining queued moves directly into the live WebView once ready in FIFO order), and replayed pending inboxes across all connected radios rather than only the active tab.
 

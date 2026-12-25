@@ -43,7 +43,8 @@ import { SearchField } from "../ui/Field.js";
 import { ActionRow, Block, ChoiceRow, Group, InfoRow, LinkRow, SelectRow, StepperRow, SwitchRow } from "../ui/List.js";
 import { Avatar, SenderName } from "./Avatar.js";
 import { ChatBackdrop } from "./ChatBackdrop.js";
-import { AlertIcon, AttachIcon, BluetoothIcon, CopyIcon, PictureIcon, WifiIcon } from "./Icons.js";
+import { AlertIcon, AttachIcon, BluetoothIcon, CopyIcon, PartyIcon, PictureIcon, WifiIcon } from "./Icons.js";
+import { isHolidayControlsVisible, previewNewYearFireworks, setHolidaySnow, useNewYear } from "../lib/newYear.js";
 import { ContactsPage, RemovedPage } from "./ContactsPages.js";
 import { BlockedPage } from "./BlockedPage.js";
 import { Console } from "./node/Console.js";
@@ -1268,6 +1269,8 @@ function AppearancePage() {
   const system = useSyncExternalStore(subscribeTextSize, getSystemTextScale);
   const largeEmoji = useJumboEmoji();
   const background = useBackgroundPrefs().background;
+  const holiday = useNewYear();
+  const showHoliday = isHolidayControlsVisible(holiday);
   // The step nearest the size drawn now; the system's own size may fall between two.
   const step = TEXT_STEPS.reduce((best, s, i) => (Math.abs(s - scale) < Math.abs((TEXT_STEPS[best] ?? 1) - scale) ? i : best), 0);
   const percent = (s: number) => `${Math.round(s * 100)}%`;
@@ -1341,6 +1344,12 @@ function AppearancePage() {
         </Block>
         <SwitchRow label={t("radio.appearance.largeEmoji")} hint={t("radio.appearance.largeEmojiHint")} checked={largeEmoji} onChange={setJumboEmoji} />
       </Group>
+      {showHoliday ? (
+        <Group title={t("radio.appearance.holiday")}>
+          <SwitchRow label={t("radio.appearance.holidaySnow")} hint={t("radio.appearance.holidaySnowHint")} checked={holiday.snowEnabled} onChange={setHolidaySnow} />
+          <ActionRow label={t("radio.appearance.holidayFireworks")} hint={t("radio.appearance.holidayFireworksHint")} icon={<PartyIcon size={16} />} onClick={() => previewNewYearFireworks()} />
+        </Group>
+      ) : null}
     </>
   );
 }
@@ -1433,12 +1442,22 @@ function BackgroundPage() {
 function AboutPage() {
   const info = useDesktopUpdateInfo();
   const [stops, setStops] = useState<AppStop[]>([]);
+  const taps = useRef<{ count: number; last: number }>({ count: 0, last: 0 });
+  const onBrandTap = () => {
+    const now = Date.now();
+    const count = now - taps.current.last < 1500 ? taps.current.count + 1 : 1;
+    taps.current = { count, last: now };
+    if (count >= 5) {
+      taps.current = { count: 0, last: 0 };
+      previewNewYearFireworks();
+    }
+  };
   useEffect(() => {
     recentStops().then(setStops, () => setStops([]));
   }, []);
   return <>
     <Group note={t("radio.about.note")}>
-      <InfoRow label="Ommesh" icon={<img src="./icon.svg" alt="" width={24} height={24} />}>{info.version}</InfoRow>
+      <InfoRow label="Ommesh" icon={<img src="./icon.svg" alt="" width={24} height={24} />} onClick={onBrandTap}>{info.version}</InfoRow>
       <NewsRow />
       <NewBuildRow />
       <InfoRow label={t("radio.about.runningIn")}>{shell() === "tauri" ? t("radio.about.desktop") : shell() === "capacitor" ? t("radio.about.phone") : t("radio.about.browser")}</InfoRow>

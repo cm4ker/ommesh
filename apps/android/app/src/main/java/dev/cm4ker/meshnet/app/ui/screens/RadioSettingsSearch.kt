@@ -49,6 +49,8 @@ import dev.cm4ker.meshnet.app.session.OmmeshAppPrefs
 import dev.cm4ker.meshnet.app.text.LocalOmmeshLang
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.text.i18n
+import dev.cm4ker.meshnet.app.ui.components.NewYearController
+import dev.cm4ker.meshnet.app.ui.components.NewYearSchedule
 import dev.cm4ker.meshnet.app.ui.components.OmmeshButton
 import dev.cm4ker.meshnet.app.ui.components.OmmeshButtonSize
 import dev.cm4ker.meshnet.app.ui.components.OmmeshButtonVariant
@@ -748,6 +750,20 @@ val SETTINGS_INDEX: List<SettingIndexEntry> = listOf(
     SettingIndexEntry("background.scale", SettingsSubPage.BACKGROUND, "radio.background.scale", listOf("radio.search.words.background")),
     SettingIndexEntry("appearance.textSize", SettingsSubPage.APPEARANCE, "radio.appearance.textSize", listOf("radio.search.words.textSize")),
     SettingIndexEntry("appearance.largeEmoji", SettingsSubPage.APPEARANCE, "radio.appearance.largeEmoji", listOf("radio.search.words.emoji")),
+    SettingIndexEntry(
+        "appearance.holidaySnow",
+        SettingsSubPage.APPEARANCE,
+        "radio.appearance.holidaySnow",
+        listOf("radio.search.words.holiday"),
+        onlyWhen = { NewYearSchedule.isHolidaySeason() || NewYearController.state.value.forceSnow }
+    ),
+    SettingIndexEntry(
+        "appearance.holidayFireworks",
+        SettingsSubPage.APPEARANCE,
+        "radio.appearance.holidayFireworks",
+        listOf("radio.search.words.holiday"),
+        onlyWhen = { NewYearSchedule.isHolidaySeason() || NewYearController.state.value.forceSnow }
+    ),
 
     // ---- THIS APP: CONNECTION, PIN, WIFI ----
     SettingIndexEntry("connection", SettingsSubPage.CONNECTION, "radio.titles.connection", listOf("radio.search.words.connection")),

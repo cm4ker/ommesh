@@ -9,6 +9,7 @@
 import { regionSupport, type DeviceInfo } from "@meshnet/meshcore";
 import { t, type Key } from "../i18n/index.js";
 import { fold } from "./messageSearch.js";
+import { isHolidayControlsVisible } from "./newYear.js";
 import { setStack, type RadioPage } from "./nav.js";
 
 /** What decides which settings there are to find. */
@@ -173,6 +174,8 @@ export const SETTINGS: readonly Setting[] = [
   { page: "appearance", group: "radio.appearance.theme", words: "radio.search.words.theme" },
   { page: "appearance", group: "radio.appearance.textSize", words: "radio.search.words.textSize" },
   { page: "appearance", label: "radio.appearance.largeEmoji", words: "radio.search.words.emoji" },
+  { page: "appearance", label: "radio.appearance.holidaySnow", group: "radio.appearance.holiday", words: "radio.search.words.holiday", when: () => isHolidayControlsVisible() },
+  { page: "appearance", label: "radio.appearance.holidayFireworks", group: "radio.appearance.holiday", words: "radio.search.words.holiday", when: () => isHolidayControlsVisible() },
   { page: "background", words: "radio.search.words.background" },
 
   { page: "connection", words: "radio.search.words.connection" },

@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -85,6 +86,7 @@ import dev.cm4ker.meshnet.app.text.LocalOmmeshLang
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.text.i18n
 import dev.cm4ker.meshnet.app.text.tr
+import dev.cm4ker.meshnet.app.ui.components.NewYearController
 import dev.cm4ker.meshnet.app.ui.components.OmmeshActionRow
 import dev.cm4ker.meshnet.app.ui.components.OmmeshAppIcon
 import dev.cm4ker.meshnet.app.ui.components.OmmeshAvatar
@@ -1026,6 +1028,8 @@ internal fun AboutSubPage(
     val looksForBuilds = remember(context) { UpdateChecker.looksForBuilds(context) }
     val updateState by UpdateChecker.state.collectAsState()
     var privacyDialogOpen by remember { mutableStateOf(false) }
+    var brandTapCount by remember { mutableIntStateOf(0) }
+    var brandTapAtMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(looksForBuilds) {
         if (looksForBuilds) {
@@ -1048,7 +1052,15 @@ internal fun AboutSubPage(
             label = "Ommesh",
             value = BuildConfig.VERSION_NAME,
             showChevron = false,
-            onClick = null
+            onClick = {
+                val now = System.currentTimeMillis()
+                brandTapCount = if (now - brandTapAtMs < 1_500L) brandTapCount + 1 else 1
+                brandTapAtMs = now
+                if (brandTapCount >= 5) {
+                    brandTapCount = 0
+                    NewYearController.previewFireworks()
+                }
+            }
         )
         OmmeshRowDivider()
         OmmeshLinkRow(

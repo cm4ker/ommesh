@@ -5,6 +5,9 @@ import { Workspace } from "./components/Workspace.js";
 import { UpdatesDialog } from "./components/Updates.js";
 import { NoticeBanner } from "./components/NoticeBanner.js";
 import { TitleBar } from "./components/TitleBar.js";
+import { HolidaySnow } from "./components/HolidaySnow.js";
+import { NewYearOverlay } from "./components/NewYearOverlay.js";
+import { startNewYearScheduler } from "./lib/newYear.js";
 import { bearingDeg, compass, distanceKm, formatDistance, hasPosition } from "./lib/geo.js";
 import { useLink } from "./lib/link.js";
 import { t, useLanguage, type Key } from "./i18n/index.js";
@@ -201,6 +204,9 @@ export function App() {
   // Do not disturb turns on and off by the clock, and a chat silenced for a while rings again in time.
   useEffect(() => startQuiet(), []);
 
+  // Watches the local clock for 00:00 on January 1 and reads ?newyear / ?snow preview flags.
+  useEffect(() => startNewYearScheduler(), []);
+
   // The desktop's tray icon shows whether anything is unread, and from whom.
   useEffect(() => startTray(() => getSlots().map((slot) => slot.session.getState()), subscribeRadios), []);
 
@@ -297,6 +303,8 @@ export function App() {
       {showWorkspace ? <Workspace /> : <ConnectView addMode={radios.adding} />}
       <UpdatesDialog />
       <NoticeBanner />
+      <HolidaySnow />
+      <NewYearOverlay />
     </Fragment>
   );
 }

@@ -72,6 +72,8 @@ import dev.cm4ker.meshnet.app.text.LocalOmmeshLang
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
 import dev.cm4ker.meshnet.app.text.i18n
 import dev.cm4ker.meshnet.app.ui.components.ChatBackdropCanvas
+import dev.cm4ker.meshnet.app.ui.components.NewYearController
+import dev.cm4ker.meshnet.app.ui.components.NewYearSchedule
 import dev.cm4ker.meshnet.app.ui.components.OmmeshActionRow
 import dev.cm4ker.meshnet.app.ui.components.OmmeshAvatar
 import dev.cm4ker.meshnet.app.ui.components.OmmeshButton
@@ -243,6 +245,8 @@ internal fun BackupSubPage(
 ) {
     val context = LocalContext.current
     val prefs by AppSettingsStore.prefs.collectAsState()
+    val holidayState by NewYearController.state.collectAsState()
+    val showHoliday = NewYearSchedule.isHolidaySeason() || holidayState.forceSnow
     val self = snapshot.selfInfo
     val online = snapshot.status == SessionStatus.READY
 
@@ -1141,6 +1145,8 @@ internal fun AppearanceSubPage(
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
     val prefs by AppSettingsStore.prefs.collectAsState()
+    val holidayState by NewYearController.state.collectAsState()
+    val showHoliday = NewYearSchedule.isHolidaySeason() || holidayState.forceSnow
     val config = LocalConfiguration.current
     val density = LocalDensity.current
 
@@ -1431,6 +1437,30 @@ internal fun AppearanceSubPage(
             )
         }
     }
+
+    if (showHoliday) {
+        OmmeshGroup(title = i18n("radio.appearance.holiday")) {
+            Box(modifier = Modifier.settingFlashTarget("appearance.holidaySnow")) {
+                OmmeshSwitchRow(
+                    label = i18n("radio.appearance.holidaySnow"),
+                    hint = i18n("radio.appearance.holidaySnowHint"),
+                    checked = prefs.holidaySnow,
+                    onCheckedChange = { on ->
+                        AppSettingsStore.setHolidaySnow(on)
+                    }
+                )
+            }
+            OmmeshRowDivider()
+            Box(modifier = Modifier.settingFlashTarget("appearance.holidayFireworks")) {
+                OmmeshActionRow(
+                    label = i18n("radio.appearance.holidayFireworks"),
+                    hint = i18n("radio.appearance.holidayFireworksHint"),
+                    icon = OmmeshIcons.Party,
+                    onClick = { NewYearController.previewFireworks() }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1571,6 +1601,8 @@ internal fun BackgroundSubPage(
     val c = LocalOmmeshColors.current
     val lang = LocalOmmeshLang.current
     val prefs by AppSettingsStore.prefs.collectAsState()
+    val holidayState by NewYearController.state.collectAsState()
+    val showHoliday = NewYearSchedule.isHolidaySeason() || holidayState.forceSnow
     val variant = if (c.isDark) "dark" else "light"
     val selectedBg = prefs.chatBackground
     val slidersVisible = selectedBg != "none" || prefs.chatBackgroundOverrides.values.any { it != "none" }
@@ -1844,6 +1876,8 @@ internal fun ConnectionSubPage(
     val c = LocalOmmeshColors.current
     val context = LocalContext.current
     val prefs by AppSettingsStore.prefs.collectAsState()
+    val holidayState by NewYearController.state.collectAsState()
+    val showHoliday = NewYearSchedule.isHolidaySeason() || holidayState.forceSnow
     val online = snapshot.status == SessionStatus.READY
     val dev = snapshot.deviceInfo
     val fw = dev?.firmwareVerCode ?: 0

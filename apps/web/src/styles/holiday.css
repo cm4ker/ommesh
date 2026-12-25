@@ -1,0 +1,224 @@
+/* ---- New Year seasonal snowfall and midnight fireworks overlay ---- */
+
+.holiday-snow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 950;
+  pointer-events: none;
+}
+
+.newyear-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--safe-top) + var(--space-4)) calc(var(--safe-right) + var(--space-4))
+    calc(var(--safe-bottom) + var(--space-4)) calc(var(--safe-left) + var(--space-4));
+  background: rgb(var(--shadow-rgb) / 64%);
+  animation: newyear-in 0.42s ease-out both;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-appearance="dark"] .newyear-layer {
+  background: rgb(var(--shadow-rgb) / 48%);
+}
+
+:root[data-look="lcd"] .newyear-layer {
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+}
+
+.newyear-layer.closing {
+  animation: newyear-out 0.7s ease-in forwards;
+  pointer-events: none;
+}
+
+.newyear-layer.reduced {
+  background: radial-gradient(
+      circle at 22% 24%,
+      color-mix(in oklab, var(--warning) 22%, transparent) 0,
+      transparent 34%
+    ),
+    radial-gradient(
+      circle at 78% 28%,
+      color-mix(in oklab, var(--accent) 20%, transparent) 0,
+      transparent 36%
+    ),
+    radial-gradient(
+      circle at 50% 78%,
+      color-mix(in oklab, var(--success) 16%, transparent) 0,
+      transparent 38%
+    ),
+    rgb(var(--shadow-rgb) / 48%);
+}
+
+.newyear-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.newyear-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-2);
+  width: min(360px, calc(100vw - 32px));
+  padding: var(--space-5) var(--space-5) var(--space-4);
+  border-radius: var(--radius-bubble);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in oklab, var(--elevated) 97%, transparent);
+  color: var(--text);
+  box-shadow:
+    0 16px 40px rgb(var(--shadow-rgb) / 36%),
+    0 0 0 1px color-mix(in oklab, var(--accent) 18%, transparent);
+  animation: newyear-card-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
+}
+
+:root[data-look="lcd"] .newyear-card {
+  background: var(--elevated);
+  border: 2px solid var(--border-strong);
+  box-shadow: none;
+}
+
+:root[data-look="classic"] .newyear-card {
+  background: var(--panel);
+  border: 2px solid;
+  border-color: var(--elevated) var(--border-strong) var(--border-strong) var(--elevated);
+  box-shadow: inset -1px -1px 0 var(--border);
+}
+
+.newyear-close {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.newyear-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.newyear-emblem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.newyear-year-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--warning) 45%, var(--border-strong));
+  background: var(--warning-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.newyear-title {
+  font-size: calc(20px * var(--chrome-scale));
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.newyear-wish {
+  font-size: var(--text-base);
+  line-height: 1.45;
+  color: var(--text-muted);
+  max-width: 28ch;
+}
+
+.newyear-hint {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  margin-top: var(--space-1);
+}
+
+.newyear-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.newyear-sound {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.newyear-sound:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+@keyframes newyear-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes newyear-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes newyear-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .newyear-layer,
+  .newyear-card {
+    animation: none;
+  }
+}

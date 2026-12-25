@@ -2,8 +2,10 @@ package dev.cm4ker.meshnet.app
 
 import dev.cm4ker.meshnet.app.service.RadioChatRequest
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
@@ -39,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import android.widget.Toast
@@ -61,7 +65,11 @@ import dev.cm4ker.meshnet.app.session.RadioSessionManager
 import dev.cm4ker.meshnet.app.session.ReleaseInfo
 import dev.cm4ker.meshnet.app.session.UpdateChecker
 import dev.cm4ker.meshnet.app.text.OmmeshI18n
+import dev.cm4ker.meshnet.app.ui.components.HolidaySnowOverlay
 import dev.cm4ker.meshnet.app.ui.components.NativeLaunchIntro
+import dev.cm4ker.meshnet.app.ui.components.NewYearController
+import dev.cm4ker.meshnet.app.ui.components.NewYearOverlay
+import dev.cm4ker.meshnet.app.ui.components.NewYearSchedule
 import dev.cm4ker.meshnet.app.ui.screens.AppSettings
 import dev.cm4ker.meshnet.app.ui.screens.ConnectScreen
 import dev.cm4ker.meshnet.app.ui.screens.LastRadioInfo
@@ -81,6 +89,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val PREF_NATIVE_INTRO_SEEN = "native_launch_intro_v1_seen"
+private const val PREF_NEW_YEAR_CELEBRATED = "new_year_celebrated_year"
 
 private data class ParityRequest(
     val seq: Int,
@@ -304,6 +313,54 @@ class MainActivity : ComponentActivity() {
             val pendingShare by pendingDirectShare.collectAsState()
             val locationEnabled by locationEnabledFlow.collectAsState()
             val newBuildState by UpdateChecker.state.collectAsState()
+            val holidayState by NewYearController.state.collectAsState()
+            var newYearClockTick by remember { mutableIntStateOf(0) }
+
+            DisposableEffect(Unit) {
+                val lifecycleObs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        newYearClockTick += 1
+                    }
+                }
+                lifecycle.addObserver(lifecycleObs)
+                val timeReceiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        newYearClockTick += 1
+                    }
+                }
+                val timeFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_TIME_CHANGED)
+                    addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                }
+                ContextCompat.registerReceiver(
+                    this@MainActivity,
+                    timeReceiver,
+                    timeFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                onDispose {
+                    lifecycle.removeObserver(lifecycleObs)
+                    runCatching { unregisterReceiver(timeReceiver) }
+                }
+            }
+
+            LaunchedEffect(newYearClockTick) {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    val celebrated = prefs.getInt(PREF_NEW_YEAR_CELEBRATED, 0)
+                    val remaining = NewYearSchedule.msUntilNextCelebration(now, celebrated)
+                    if (remaining == 0L) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            val year = NewYearSchedule.yearAt(now)
+                            prefs.edit().putInt(PREF_NEW_YEAR_CELEBRATED, year).apply()
+                            NewYearController.triggerMidnight(year)
+                        }
+                        delay(65_000L)
+                    } else {
+                        delay(NewYearSchedule.nextTimerDelayMs(remaining).coerceAtLeast(50L))
+                    }
+                }
+            }
 
             val permissionActionKey = if (openBluetoothSettings) "connect.permission.openSettings"
                 else "connect.permission.allowBluetooth"
@@ -523,6 +580,16 @@ class MainActivity : ComponentActivity() {
                         introSimulatedMigrating = screen == "launch_intro_migrate"
                         introPlayNonce += 1
                         showLaunchIntro = true
+                        consumeParityReq()
+                        return@LaunchedEffect
+                    }
+                    if (screen == "new_year") {
+                        NewYearController.previewFireworks()
+                        consumeParityReq()
+                        return@LaunchedEffect
+                    }
+                    if (screen == "new_year_snow") {
+                        NewYearController.setForceSnow(true)
                         consumeParityReq()
                         return@LaunchedEffect
                     }
@@ -1015,6 +1082,23 @@ class MainActivity : ComponentActivity() {
                                     introSimulatedMigrating = false
                                     prefs.edit().putBoolean(PREF_NATIVE_INTRO_SEEN, true).apply()
                                 }
+                            )
+                        }
+                    }
+
+                    val showHolidaySnow = (NewYearSchedule.isHolidaySeason() || holidayState.forceSnow) &&
+                        appPrefs.holidaySnow &&
+                        holidayState.active == null &&
+                        !showLaunchIntro &&
+                        !migratingFromCapacitor &&
+                        !migrationDecision
+                    HolidaySnowOverlay(enabled = showHolidaySnow)
+
+                    holidayState.active?.let { celebration ->
+                        key(celebration.id) {
+                            NewYearOverlay(
+                                year = celebration.year,
+                                onDismiss = { NewYearController.dismiss() }
                             )
                         }
                     }

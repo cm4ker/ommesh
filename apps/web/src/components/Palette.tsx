@@ -13,7 +13,8 @@ import { openSetting, settingName, settingPlace, settingRows } from "../lib/sett
 import { act } from "../lib/toast.js";
 import { Avatar } from "./Avatar.js";
 import { NEW_CHAT_EVENT } from "./ChatList.js";
-import { AirIcon, PlusIcon, RefreshIcon, SearchIcon, SlidersIcon, LinkOffIcon } from "./Icons.js";
+import { AirIcon, PlusIcon, RefreshIcon, SearchIcon, SlidersIcon, LinkOffIcon, PartyIcon } from "./Icons.js";
+import { previewNewYearFireworks } from "../lib/newYear.js";
 import { RADIO_INNER, RADIO_TITLES, radioTitle } from "./RadioPages.js";
 import { useSettingContext } from "./SettingsFind.js";
 
@@ -62,6 +63,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
             { group: t("app.palette.group.commands"), label: t("app.palette.fetchContacts"), icon: <RefreshIcon size={16} />, run: () => void act(() => session.refreshContacts(true), t("app.palette.contactsFetched")) },
           ]
         : []),
+      { group: t("app.palette.group.commands"), label: t("app.palette.newYear"), icon: <PartyIcon size={16} />, run: () => previewNewYearFireworks() },
       { group: t("app.palette.group.commands"), label: t("app.palette.disconnect"), icon: <LinkOffIcon size={16} />, run: () => void disconnect() },
     ];
     return [...chats, ...nodes, ...pages, ...rows, ...commands];

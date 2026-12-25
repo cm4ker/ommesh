@@ -58,6 +58,7 @@ data class OmmeshAppPrefs(
     val textScaleIdx: Int = DEFAULT_TEXT_SCALE_IDX,
     val followSystemTextSize: Boolean = true,
     val largeEmoji: Boolean = true,
+    val holidaySnow: Boolean = true,
     val chatBackground: String = DEFAULT_CHAT_BACKGROUND,
     val bgStrength: Int = DEFAULT_BG_STRENGTH,
     val bgScale: Int = DEFAULT_BG_SCALE,
@@ -494,6 +495,7 @@ object AppSettingsStore {
     private const val KEY_TEXT_SCALE_IDX = "text_scale_idx"
     private const val KEY_TEXT_FOLLOW_SYSTEM = "text_follow_system"
     private const val KEY_LARGE_EMOJI = "large_emoji"
+    private const val KEY_HOLIDAY_SNOW = "holiday_snow"
     private const val KEY_CHAT_BACKDROP_LEGACY = "chat_backdrop"
     private const val KEY_CHAT_BACKGROUND = "chat_background"
     private const val KEY_BG_STRENGTH = "bg_strength"
@@ -883,6 +885,9 @@ object AppSettingsStore {
 
     fun setLargeEmoji(enabled: Boolean): OmmeshAppPrefs =
         update { it.copy(largeEmoji = enabled) }
+
+    fun setHolidaySnow(enabled: Boolean): OmmeshAppPrefs =
+        update { it.copy(holidaySnow = enabled) }
 
     fun setChatBackground(background: String): OmmeshAppPrefs =
         update { it.copy(chatBackground = normalizeBackground(background)) }
@@ -1824,6 +1829,7 @@ object AppSettingsStore {
             .coerceIn(0, OmmeshAppPrefs.TEXT_SCALE_STEPS.lastIndex)
         val followSystemTextSize = sp.getBoolean(KEY_TEXT_FOLLOW_SYSTEM, true)
         val largeEmoji = sp.getBoolean(KEY_LARGE_EMOJI, true)
+        val holidaySnow = sp.getBoolean(KEY_HOLIDAY_SNOW, true)
         val chatBackground = when {
             sp.contains(KEY_CHAT_BACKGROUND) -> normalizeBackground(sp.getString(KEY_CHAT_BACKGROUND, null))
             sp.contains(KEY_CHAT_BACKDROP_LEGACY) -> if (sp.getBoolean(KEY_CHAT_BACKDROP_LEGACY, true)) "doodles" else "none"
@@ -2038,6 +2044,7 @@ object AppSettingsStore {
             textScaleIdx = textScaleIdx,
             followSystemTextSize = followSystemTextSize,
             largeEmoji = largeEmoji,
+            holidaySnow = holidaySnow,
             chatBackground = chatBackground,
             bgStrength = bgStrength,
             bgScale = bgScale,
@@ -2121,6 +2128,7 @@ object AppSettingsStore {
             ed.putInt(KEY_TEXT_SCALE_IDX, p.textScaleIdx)
             ed.putBoolean(KEY_TEXT_FOLLOW_SYSTEM, p.followSystemTextSize)
             ed.putBoolean(KEY_LARGE_EMOJI, p.largeEmoji)
+            ed.putBoolean(KEY_HOLIDAY_SNOW, p.holidaySnow)
             ed.putString(KEY_CHAT_BACKGROUND, p.chatBackground)
             ed.putBoolean(KEY_CHAT_BACKDROP_LEGACY, p.chatBackground != "none")
             ed.putInt(KEY_BG_STRENGTH, p.bgStrength)

@@ -126,9 +126,9 @@ export function ChoiceRow({ label, hint, icon, value, checked, onSelect, disable
 }
 
 /** A fact: a label and its value. */
-export function InfoRow({ label, hint, icon, children, mono }: RowBase & { children: ReactNode; mono?: boolean | undefined }) {
+export function InfoRow({ label, hint, icon, children, mono, onClick }: RowBase & { children: ReactNode; mono?: boolean | undefined; onClick?: (() => void) | undefined }) {
   return (
-    <div className="line">
+    <div className="line" onClick={onClick}>
       {icon ? <span className="line-icon">{icon}</span> : null}
       <Text label={label} hint={hint} />
       <span className={["line-value", mono ? "mono" : ""].join(" ")}>{glue(children)}</span>

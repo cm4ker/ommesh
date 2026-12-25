@@ -1,0 +1,52 @@
+{
+  "version": "0.15.0",
+  "date": "2026-12-25",
+  "items": [
+    {
+      "kind": "new",
+      "show": "chats",
+      "en": {
+        "title": "Faster Archive catch-up with MCSP v2.3",
+        "text": "Archive now streams missed messages directly into the app, decrypts locally, and adds 2–72 h windows plus an Older button."
+      },
+      "ru": {
+        "title": "Ускоренный добор из Архива (MCSP v2.3)",
+        "text": "Архив загружает пропущенные сообщения напрямую в приложение с выбором окна 2–72 ч и кнопкой «Раньше…»."
+      }
+    },
+    {
+      "kind": "new",
+      "show": "radio/connection",
+      "en": {
+        "title": "Sync delivery details and S3 settings across devices",
+        "text": "Shared radios now sync repeater echoes, delivery routes, and S3 attachment settings between phone and computer."
+      },
+      "ru": {
+        "title": "Синхронизация эхо, доставки и S3 между устройствами",
+        "text": "Общее радио передаёт между телефоном и ПК ретрансляторы, маршруты доставки и настройки вложений S3."
+      }
+    },
+    {
+      "kind": "new",
+      "show": "radio/console",
+      "en": {
+        "title": "Updated ommesh-fw MCEP v4 console catalog",
+        "text": "CLI autocomplete and help now cover all current ommesh-fw v4 commands with feature gating and secret masking."
+      },
+      "ru": {
+        "title": "Обновлён справочник команд ommesh-fw MCEP v4",
+        "text": "В консоли доступны все актуальные команды ommesh-fw v4 с фильтром по возможностям и скрытием секретов."
+      }
+    },
+    {
+      "kind": "fix",
+      "en": "Fixed S3 photo uploads, mini-app background delivery, and Play update checks on Android (#233, #237).",
+      "ru": "Исправлены загрузка фото в S3, фон мини-приложений и проверка обновлений Play на Android (#233, #237)."
+    },
+    {
+      "kind": "fix",
+      "en": "Fixed iOS crash when capturing photos or videos to attach in chat.",
+      "ru": "Исправлен вылет на iOS при съёмке фото или видео для вложения в чат."
+    }
+  ]
+}

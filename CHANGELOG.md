@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## 0.15.0 — 2026-12-25
+
 ### Mesh and Spooler (MCSP v2.3)
 - Updated the built-in CLI console catalog and help reference across Web, Desktop, iOS, Native Android, and TUI to cover all current `ommesh-fw` MCEP v4 commands — including Spooler archive controls, companion alerts, battery cutoff/resume/sleep thresholds, display timeout/home/actions, BLE/Wi-Fi runtime controls, read-only login password (`ro.password`), room server commands, GPS `period`/`firstfix`/`once`, and `mcep` diagnostics — with feature-based gating, unified dangerous-command confirmation, and full secret masking.
 - Upgraded **Archive (Spooler)** catch-up to **MCSP v2.3 Direct-to-App** over the thin Companion MCEP `0x0B` proxy (`SpoolerClient v2`) across Web, Desktop, iOS, and Native Android (keeping legacy CLI fallback for `v1` companions):

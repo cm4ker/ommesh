@@ -23,6 +23,7 @@
 - Fixed mini-app background packet processing stalling on Android and in multi-radio setups (#233): increased the headless worker timeout to 10 s with diagnostic logging, resumed paused pending queues when returning to the foreground or opening the mini-app (draining queued moves directly into the live WebView once ready in FIFO order), and replayed pending inboxes across all connected radios rather than only the active tab.
 
 ### Fixes
+- Fixed a crash on iOS when taking a photo or shooting a video to attach to a chat message (added missing camera and microphone usage descriptions and stopped the file picker from cancelling while the permission prompt is dismissed).
 - Fixed a `peerData` drain race in the Rust session and radio mux (#233) where an incoming `MCRS_SUB_PEER_DATA_WAITING` push during an active sync or a client sync racing `Source::PeerQueue` could leave packets unread until the next push or reconnect.
 
 ## 0.14.1 — 2026-12-22

@@ -5,6 +5,7 @@
 ## Unreleased
 
 ### Mesh and Spooler (MCSP v2.3)
+- Updated the built-in CLI console catalog and help reference across Web, Desktop, iOS, Native Android, and TUI to cover all current `ommesh-fw` MCEP v4 commands — including Spooler archive controls, companion alerts, battery cutoff/resume/sleep thresholds, display timeout/home/actions, BLE/Wi-Fi runtime controls, read-only login password (`ro.password`), room server commands, GPS `period`/`firstfix`/`once`, and `mcep` diagnostics — with feature-based gating, unified dangerous-command confirmation, and full secret masking.
 - Upgraded **Archive (Spooler)** catch-up to **MCSP v2.3 Direct-to-App** over the thin Companion MCEP `0x0B` proxy (`SpoolerClient v2`) across Web, Desktop, iOS, and Native Android (keeping legacy CLI fallback for `v1` companions):
   - Scans newest-first (`REVERSE | INDEX_ONLY | MAX_AGE`) with a bounded 2-hour default lookback on cold start, persistent covered `seq_id` intervals, Companion `LIVE_HASHES` draining, and retroactive hashing of already-stored channel history so only genuinely missed messages are fetched over LoRa.
   - Streams archive responses directly into the app (`0xE0 0x0B`), decrypts channel messages locally and DMs via read-only Companion `OP 0x02 DECRYPT_DM` (without touching `msgq` or Companion Flash), inserts recovered messages chronologically by timestamp, and falls back automatically to MCSP `v2.2`/`v2.1` on older repeaters.
@@ -14,6 +15,7 @@
 - When sharing a radio between phone and desktop, messages synced after being disconnected now bring along who heard and relayed them (repeater count, names, SNR, and hop chains for both outgoing and incoming messages) as well as direct message delivery confirmations, round-trip time, and routes.
 
 ### Settings
+- Updated user-facing `ommesh-fw` / MCEP v4 labels in node profiles, radio device details, diagnostic reports, and built-in P2P mini-apps (with MCEP v4 feature counts shown consistently on both Web and Android).
 - S3 attachment settings (endpoint, bucket, region, keys, public URL, path style, and enabled switch) now sync between phone and computer when **Shared settings** is enabled, while remaining excluded from exported backup files.
 
 ### Android

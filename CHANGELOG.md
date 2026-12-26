@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+### Fixes
+- On the computer, in the browser and on iPhone, a chat with new messages opens at the first unread one again when **Open at first unread** is on, with the line above it (#239). Since 0.14.0 it opened at the latest message.
+
 ## 0.15.1 — 2026-12-26
 
 ### Fixes

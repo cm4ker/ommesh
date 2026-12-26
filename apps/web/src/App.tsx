@@ -92,7 +92,7 @@ export function App() {
       const visible = pageOnScreen();
       const conversation = visible ? shownConversation(getNav(), isWide()) : null;
       const activeSlot = getActiveSlot();
-      noteUnread(conversation, conversation ? (activeSlot.session.getState().unread[conversation] ?? 0) : 0);
+      noteUnread(activeSlot.id, conversation, conversation ? (activeSlot.session.getState().unread[conversation] ?? 0) : 0);
       for (const slot of getSlots()) {
         slot.session.focus(slot.id === activeSlot.id ? conversation : null);
       }

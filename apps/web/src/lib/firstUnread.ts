@@ -33,9 +33,19 @@ export function useOpenAtUnread(): boolean {
 }
 
 let noted: { conversation: string; count: number } | null = null;
+/** The chat last noted, with its radio: two radios may each have a channel in the same slot. */
+let shown: string | null = null;
 
-/** The conversation on screen, with the unread count it had; called just before the session reads it. */
-export function noteUnread(conversation: string | null, count: number): void {
+/**
+ * The conversation on screen, with the unread count it had; called just before the session reads it.
+ *
+ * Reading it changes the radio's unread total, which calls this again for the same chat, with none
+ * left unread and its view not drawn yet. That zero must not take the place of the count (#239).
+ */
+export function noteUnread(radio: string, conversation: string | null, count: number): void {
+  const now = conversation ? `${radio}:${conversation}` : null;
+  if (now !== null && now === shown && count === 0) return;
+  shown = now;
   noted = conversation ? { conversation, count } : null;
 }
 

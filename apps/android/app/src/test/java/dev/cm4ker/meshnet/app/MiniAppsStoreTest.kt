@@ -31,6 +31,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MiniAppsStoreTest {
 
@@ -713,11 +714,16 @@ class MiniAppsStoreTest {
             MiniAppsStore.installAndReplay(context, pkg)
 
             val workerCalls = kotlinx.coroutines.channels.Channel<Long>(8)
-            var failWorker = true
+            val failWorker = AtomicBoolean(true)
             MiniAppBackgroundRuntime.workerExecutorOverride = { _, input ->
                 val ts = input.getJSONObject("packet").getLong("timestamp")
+                val result = if (failWorker.get()) {
+                    null
+                } else {
+                    MiniAppWorkerOutput(storageSet = mapOf("lastTs" to ts.toString()))
+                }
                 workerCalls.trySend(ts)
-                if (failWorker) null else MiniAppWorkerOutput(storageSet = mapOf("lastTs" to ts.toString()))
+                result
             }
 
             val collector = MiniAppBackgroundRuntime.start(
@@ -730,35 +736,35 @@ class MiniAppsStoreTest {
             kotlinx.coroutines.withTimeout(5_000) { assertEquals(10L, workerCalls.receive()) }
             // Wait until the failed attempt leaves head paused in pending inbox.
             kotlinx.coroutines.withTimeout(5_000) {
-                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.yield()
+                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.delay(1)
             }
 
             // Bringing the app to foreground clears paused retries so the pending packet runs.
-            failWorker = false
+            failWorker.set(false)
             MiniAppBackgroundRuntime.onAppForeground()
             kotlinx.coroutines.withTimeout(5_000) {
                 assertEquals(10L, workerCalls.receive())
-                while (MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.yield()
+                while (MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.delay(1)
             }
             assertEquals("10", MiniAppsStore.kvGet(context, pkg.id, "lastTs", key, pkg.permissions))
 
             // Fail background worker again, then open the foreground mini-app host:
             // while loading (!isReady), no competing worker runs and live arrivals queue in FIFO order;
             // once notifyActiveHostReady fires, both queued moves drain straight into the live host.
-            failWorker = true
+            failWorker.set(true)
             packets.send(base.copy(timestamp = 20))
             kotlinx.coroutines.withTimeout(5_000) { assertEquals(20L, workerCalls.receive()) }
             kotlinx.coroutines.withTimeout(5_000) {
-                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.yield()
+                while (MiniAppsStore.pendingPackets(256).size != 1) kotlinx.coroutines.delay(1)
             }
 
-            var hostReady = false
+            val hostReady = AtomicBoolean(false)
             val delivered = java.util.Collections.synchronizedList(mutableListOf<Long>())
             val host = object : ForegroundMiniAppHost {
                 override val radioKey = key
                 override val appSlug = pkg.id
                 override val appId = pkg.appId
-                override val isReady: Boolean get() = hostReady
+                override val isReady: Boolean get() = hostReady.get()
                 override fun onIncomingPacket(packet: dev.cm4ker.meshnet.app.model.PeerDataPacket, peerName: String) {
                     delivered.add(packet.timestamp)
                 }
@@ -768,16 +774,16 @@ class MiniAppsStoreTest {
                 // Live arrival while WebView is still loading must stay queued behind ts=20.
                 packets.send(base.copy(timestamp = 21))
                 kotlinx.coroutines.withTimeout(5_000) {
-                    while (MiniAppsStore.pendingPackets(256).size != 2) kotlinx.coroutines.yield()
+                    while (MiniAppsStore.pendingPackets(256).size != 2) kotlinx.coroutines.delay(1)
                 }
                 assertTrue(delivered.isEmpty())
                 assertNull(kotlinx.coroutines.withTimeoutOrNull(100) { workerCalls.receive() })
 
                 // WebView onPageFinished marks host ready -> drains both ts=20 and ts=21 directly to host.
-                hostReady = true
+                hostReady.set(true)
                 MiniAppBackgroundRuntime.notifyActiveHostReady(host)
                 kotlinx.coroutines.withTimeout(5_000) {
-                    while (delivered.size < 2 || MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.yield()
+                    while (delivered.size < 2 || MiniAppsStore.pendingPackets(256).isNotEmpty()) kotlinx.coroutines.delay(1)
                 }
                 assertEquals(listOf(20L, 21L), delivered)
                 // Headless background worker was bypassed completely for the active foreground host.
@@ -820,16 +826,17 @@ class MiniAppsStoreTest {
             MiniAppsStore.installAndReplay(context, pkg)
 
             val processed = kotlinx.coroutines.channels.Channel<String>(8)
-            var failA = true
+            val failA = AtomicBoolean(true)
             MiniAppBackgroundRuntime.workerExecutorOverride = { _, input ->
                 val selfPrefix = input.getJSONObject("self").getString("keyPrefix")
                 val ts = input.getJSONObject("packet").getLong("timestamp")
-                processed.trySend("$selfPrefix:$ts")
-                if (selfPrefix == keyA.take(12) && failA) {
+                val result = if (selfPrefix == keyA.take(12) && failA.get()) {
                     null
                 } else {
                     MiniAppWorkerOutput(storageSet = mapOf("move" to ts.toString()))
                 }
+                processed.trySend("$selfPrefix:$ts")
+                result
             }
 
             val collector = MiniAppBackgroundRuntime.startMultiRadio(
@@ -853,18 +860,18 @@ class MiniAppsStoreTest {
             scopedPackets.send(ScopedPeerDataPacket(keyB, pktB, snapB))
             kotlinx.coroutines.withTimeout(5_000) {
                 assertEquals("${keyB.take(12)}:200", processed.receive())
-                while (MiniAppsStore.hasPendingForRadio(context, keyB, 256)) kotlinx.coroutines.yield()
+                while (MiniAppsStore.hasPendingForRadio(context, keyB, 256)) kotlinx.coroutines.delay(1)
             }
             assertEquals("200", MiniAppsStore.kvGet(context, pkg.id, "move", keyB, pkg.permissions))
             assertNull(MiniAppsStore.kvGet(context, pkg.id, "move", keyA, pkg.permissions))
             assertTrue(MiniAppsStore.hasPendingForRadio(context, keyA, 256))
 
             // Foreground resume unpauses RadioA and processes its pending packet cleanly.
-            failA = false
+            failA.set(false)
             MiniAppBackgroundRuntime.onAppForeground()
             kotlinx.coroutines.withTimeout(5_000) {
                 assertEquals("${keyA.take(12)}:100", processed.receive())
-                while (MiniAppsStore.hasPendingForRadio(context, keyA, 256)) kotlinx.coroutines.yield()
+                while (MiniAppsStore.hasPendingForRadio(context, keyA, 256)) kotlinx.coroutines.delay(1)
             }
             assertEquals("100", MiniAppsStore.kvGet(context, pkg.id, "move", keyA, pkg.permissions))
 

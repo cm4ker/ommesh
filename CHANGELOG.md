@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+## 0.15.1 — 2026-12-26
+
+### Fixes
+- Minor fixes.
+
 ## 0.15.0 — 2026-12-25
 
 ### Mesh and Spooler (MCSP v2.3)

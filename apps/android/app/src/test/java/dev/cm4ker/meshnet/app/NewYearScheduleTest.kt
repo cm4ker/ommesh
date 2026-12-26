@@ -1,5 +1,6 @@
 package dev.cm4ker.meshnet.app
 
+import dev.cm4ker.meshnet.app.session.OmmeshAppPrefs
 import dev.cm4ker.meshnet.app.ui.components.NewYearController
 import dev.cm4ker.meshnet.app.ui.components.NewYearSchedule
 import org.junit.Assert.assertEquals
@@ -102,5 +103,10 @@ class NewYearScheduleTest {
         assertTrue(active.preview)
         NewYearController.dismiss()
         assertNull(NewYearController.state.value.active)
+    }
+
+    @Test
+    fun holidaySnowDefaultsToOff() {
+        assertFalse(OmmeshAppPrefs().holidaySnow)
     }
 }

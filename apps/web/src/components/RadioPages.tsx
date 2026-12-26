@@ -43,7 +43,7 @@ import { SearchField } from "../ui/Field.js";
 import { ActionRow, Block, ChoiceRow, Group, InfoRow, LinkRow, SelectRow, StepperRow, SwitchRow } from "../ui/List.js";
 import { Avatar, SenderName } from "./Avatar.js";
 import { ChatBackdrop } from "./ChatBackdrop.js";
-import { AlertIcon, AttachIcon, BluetoothIcon, CopyIcon, PartyIcon, PictureIcon, WifiIcon } from "./Icons.js";
+import { AlertIcon, AttachIcon, BluetoothIcon, CopyIcon, PictureIcon, WifiIcon } from "./Icons.js";
 import { isHolidayControlsVisible, previewNewYearFireworks, setHolidaySnow, useNewYear } from "../lib/newYear.js";
 import { ContactsPage, RemovedPage } from "./ContactsPages.js";
 import { BlockedPage } from "./BlockedPage.js";
@@ -1347,7 +1347,6 @@ function AppearancePage() {
       {showHoliday ? (
         <Group title={t("radio.appearance.holiday")}>
           <SwitchRow label={t("radio.appearance.holidaySnow")} hint={t("radio.appearance.holidaySnowHint")} checked={holiday.snowEnabled} onChange={setHolidaySnow} />
-          <ActionRow label={t("radio.appearance.holidayFireworks")} hint={t("radio.appearance.holidayFireworksHint")} icon={<PartyIcon size={16} />} onClick={() => previewNewYearFireworks()} />
         </Group>
       ) : null}
     </>

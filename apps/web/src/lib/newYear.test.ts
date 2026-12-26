@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_HOLIDAY_SNOW,
+  getNewYearState,
   isHolidaySeason,
   isNewYearMidnightMinute,
+  isSnowVisible,
   MAX_TIMER_CHUNK_MS,
   msUntilNextCelebration,
   nextTimerDelayMs,
@@ -67,4 +70,13 @@ test("parseHolidayQuery reads ?newyear, explicit year, and ?snow flags", () => {
   assert.deepEqual(parseHolidayQuery("?demo&newyear", dec25), { fireworksYear: 2027, forceSnow: false });
   assert.deepEqual(parseHolidayQuery("?newyear=2030&snow=1", dec25), { fireworksYear: 2030, forceSnow: true });
   assert.deepEqual(parseHolidayQuery("?newyear=0&snow=false", dec25), { fireworksYear: null, forceSnow: false });
+});
+
+test("holiday snow is disabled by default and obeys opt-in or ?snow preview", () => {
+  assert.equal(DEFAULT_HOLIDAY_SNOW, false);
+  assert.equal(getNewYearState().snowEnabled, false);
+  assert.equal(isSnowVisible({ active: null, snowEnabled: false, forceSnow: false, inSeason: true }), false);
+  assert.equal(isSnowVisible({ active: null, snowEnabled: true, forceSnow: false, inSeason: true }), true);
+  assert.equal(isSnowVisible({ active: null, snowEnabled: true, forceSnow: false, inSeason: false }), false);
+  assert.equal(isSnowVisible({ active: null, snowEnabled: false, forceSnow: true, inSeason: false }), true);
 });

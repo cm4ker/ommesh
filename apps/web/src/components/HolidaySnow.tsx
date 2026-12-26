@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { isHolidayControlsVisible, useNewYear } from "../lib/newYear.js";
+import { isSnowVisible, useNewYear } from "../lib/newYear.js";
 import { getActiveTheme, subscribeTheme } from "../theme/store.js";
 
 interface Flake {
@@ -85,7 +85,7 @@ export function HolidaySnow() {
   const reducedMotion = useReducedMotion();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  const visible = isHolidayControlsVisible(holiday) && holiday.snowEnabled && !reducedMotion && holiday.active === null;
+  const visible = isSnowVisible(holiday) && !reducedMotion && holiday.active === null;
 
   useEffect(() => {
     if (!visible) return;

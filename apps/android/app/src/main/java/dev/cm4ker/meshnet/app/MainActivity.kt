@@ -1086,8 +1086,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val showHolidaySnow = (NewYearSchedule.isHolidaySeason() || holidayState.forceSnow) &&
-                        appPrefs.holidaySnow &&
+                    val showHolidaySnow = ((NewYearSchedule.isHolidaySeason() && appPrefs.holidaySnow) || holidayState.forceSnow) &&
                         holidayState.active == null &&
                         !showLaunchIntro &&
                         !migratingFromCapacitor &&

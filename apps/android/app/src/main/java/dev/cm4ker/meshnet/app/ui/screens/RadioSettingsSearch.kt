@@ -757,13 +757,6 @@ val SETTINGS_INDEX: List<SettingIndexEntry> = listOf(
         listOf("radio.search.words.holiday"),
         onlyWhen = { NewYearSchedule.isHolidaySeason() || NewYearController.state.value.forceSnow }
     ),
-    SettingIndexEntry(
-        "appearance.holidayFireworks",
-        SettingsSubPage.APPEARANCE,
-        "radio.appearance.holidayFireworks",
-        listOf("radio.search.words.holiday"),
-        onlyWhen = { NewYearSchedule.isHolidaySeason() || NewYearController.state.value.forceSnow }
-    ),
 
     // ---- THIS APP: CONNECTION, PIN, WIFI ----
     SettingIndexEntry("connection", SettingsSubPage.CONNECTION, "radio.titles.connection", listOf("radio.search.words.connection")),

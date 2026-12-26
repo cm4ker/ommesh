@@ -17,6 +17,9 @@ import { readSetting, writeSetting } from "./storage.js";
 const SNOW_KEY = "meshnet.holidaySnow";
 const CELEBRATED_KEY = "meshnet.newYearCelebrated";
 
+/** Seasonal snowfall stays opt-in so screens stay clean unless the user turns it on. */
+export const DEFAULT_HOLIDAY_SNOW = false;
+
 /** Cap each timer hop to one hour to avoid 32-bit timeout overflow and system-sleep drift. */
 export const MAX_TIMER_CHUNK_MS = 60 * 60 * 1000;
 
@@ -110,7 +113,7 @@ let seq = 0;
 let queryConsumed = false;
 let state: NewYearState = {
   active: null,
-  snowEnabled: readSetting<boolean>(SNOW_KEY, true),
+  snowEnabled: readSetting<boolean>(SNOW_KEY, DEFAULT_HOLIDAY_SNOW),
   forceSnow: false,
   inSeason: isHolidaySeason(),
 };
@@ -165,9 +168,14 @@ export function dismissNewYear(): void {
   update({ active: null });
 }
 
-/** Whether the gentle snowfall layer should show in settings or on screen right now. */
+/** Whether the holiday controls section should appear in Appearance settings. */
 export function isHolidayControlsVisible(s: NewYearState = state): boolean {
   return s.inSeason || s.forceSnow;
+}
+
+/** Whether the gentle snowfall canvas should paint right now (respects opt-in default and `?snow` preview). */
+export function isSnowVisible(s: NewYearState = state): boolean {
+  return (s.inSeason && s.snowEnabled) || s.forceSnow;
 }
 
 /**

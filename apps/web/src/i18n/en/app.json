@@ -70,7 +70,6 @@
   "palette.fetchContacts": "Fetch every contact from the radio",
   "palette.contactsFetched": "Contacts fetched from the radio",
   "palette.disconnect": "Disconnect",
-  "palette.newYear": "New Year fireworks",
   "newYear.title": "Happy New Year {year}!",
   "newYear.wish": "Clear airwaves, strong hops, and warm contacts.",
   "newYear.tapHint": "Tap anywhere for another burst",

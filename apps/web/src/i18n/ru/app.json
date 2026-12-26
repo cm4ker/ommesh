@@ -70,7 +70,6 @@
   "palette.fetchContacts": "Загрузить все контакты из радио",
   "palette.contactsFetched": "Контакты загружены из радио",
   "palette.disconnect": "Отключить",
-  "palette.newYear": "Новогодний салют",
   "newYear.title": "С Новым {year} годом!",
   "newYear.wish": "Чистого эфира, уверенных хопов и тёплой связи.",
   "newYear.tapHint": "Нажмите в любом месте для залпа",

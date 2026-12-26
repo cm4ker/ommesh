@@ -175,7 +175,6 @@ export const SETTINGS: readonly Setting[] = [
   { page: "appearance", group: "radio.appearance.textSize", words: "radio.search.words.textSize" },
   { page: "appearance", label: "radio.appearance.largeEmoji", words: "radio.search.words.emoji" },
   { page: "appearance", label: "radio.appearance.holidaySnow", group: "radio.appearance.holiday", words: "radio.search.words.holiday", when: () => isHolidayControlsVisible() },
-  { page: "appearance", label: "radio.appearance.holidayFireworks", group: "radio.appearance.holiday", words: "radio.search.words.holiday", when: () => isHolidayControlsVisible() },
   { page: "background", words: "radio.search.words.background" },
 
   { page: "connection", words: "radio.search.words.connection" },

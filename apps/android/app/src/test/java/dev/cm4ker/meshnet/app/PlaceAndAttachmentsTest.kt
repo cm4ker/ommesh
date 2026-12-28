@@ -155,4 +155,53 @@ class PlaceAndAttachmentsTest {
         }.exceptionOrNull() as? AttachException
         assertEquals(AttachErrorCode.PHOTO, invalidErr?.code)
     }
+
+    @Test
+    fun clipboardKindNameAndSchemeClassification() {
+        assertEquals(AttachKind.PHOTO, AttachmentsEngine.kindOf("image/png"))
+        assertEquals(AttachKind.PHOTO, AttachmentsEngine.kindOf("IMAGE/WEBP"))
+        assertEquals(AttachKind.PHOTO, AttachmentsEngine.kindOf("", "Screenshot_2026.png"))
+        assertEquals(AttachKind.PHOTO, AttachmentsEngine.kindOf("application/octet-stream", "photo.JPG"))
+        assertEquals(AttachKind.FILE, AttachmentsEngine.kindOf("application/pdf", "doc.pdf"))
+        assertEquals(AttachKind.FILE, AttachmentsEngine.kindOf("", "archive.zip"))
+
+        assertEquals("shot.png", AttachmentsEngine.nameOfPaste("shot.png", "image/png"))
+        assertEquals("clipboard.png", AttachmentsEngine.nameOfPaste("", "image/png"))
+        assertEquals("clipboard.jpg", AttachmentsEngine.nameOfPaste("  ", "image/jpeg"))
+        assertEquals("clipboard.bin", AttachmentsEngine.nameOfPaste("", ""))
+
+        assertTrue(AttachmentsEngine.isAttachableUriScheme("content"))
+        assertTrue(AttachmentsEngine.isAttachableUriScheme("file"))
+        assertFalse(AttachmentsEngine.isAttachableUriScheme("https"))
+        assertFalse(AttachmentsEngine.isAttachableUriScheme("http"))
+        assertFalse(AttachmentsEngine.isAttachableUriScheme(null))
+
+        assertTrue(AttachmentsEngine.isAttachableClipMime("image/png"))
+        assertTrue(AttachmentsEngine.isAttachableClipMime("application/pdf"))
+        assertTrue(AttachmentsEngine.isAttachableClipMime("text/plain", "photo.jpg"))
+        assertFalse(AttachmentsEngine.isAttachableClipMime("text/plain", "note.txt"))
+        assertFalse(AttachmentsEngine.isAttachableClipMime("text/html"))
+        assertFalse(AttachmentsEngine.isAttachableClipMime("vnd.android.cursor.item/contact"))
+    }
+
+    @Test
+    fun parseDataImageDecodesRawAndHtmlBase64Images() {
+        val raw = AttachmentsEngine.parseDataImage("data:image/png;base64,iVBORw0K")
+        assertNotNull(raw)
+        assertEquals("image/png", raw!!.first)
+        assertEquals("clipboard.png", raw.second)
+        assertEquals(
+            listOf(0x89.toByte(), 0x50.toByte(), 0x4E.toByte(), 0x47.toByte(), 0x0D.toByte(), 0x0A.toByte()),
+            raw.third.toList()
+        )
+
+        val html = AttachmentsEngine.parseDataImage("""<img alt="pic" src="data:image/jpeg;base64,/9j/4A=="/>""")
+        assertNotNull(html)
+        assertEquals("image/jpeg", html!!.first)
+        assertEquals("clipboard.jpg", html.second)
+        assertEquals(listOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()), html.third.toList())
+
+        assertNull(AttachmentsEngine.parseDataImage("hello world"))
+        assertNull(AttachmentsEngine.parseDataImage("data:image/png;base64,%%%invalid%%%"))
+    }
 }

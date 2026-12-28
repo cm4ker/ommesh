@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { t } from "../i18n/index.js";
-import { ATTACH_DEFAULTS, attachmentsReady, autoPathStyle, clipboardFiles, keyFor, kindOf, linkFor, nameOfPaste, pickFile, presignPut, publicBase, sizeText, type AttachmentsSettings } from "./attachments.js";
+import { ATTACH_DEFAULTS, attachmentsReady, autoPathStyle, clipboardFiles, keyFor, kindOf, linkFor, nameOfPaste, pickFile, presignPut, publicBase, readClipboardImages, sizeText, type AttachmentsSettings } from "./attachments.js";
+import { decodeNativeClipboard } from "./clipboardAttach.js";
 
 const SETTINGS: AttachmentsSettings = {
   ...ATTACH_DEFAULTS,
@@ -104,6 +105,89 @@ test("a clipboard is read as files, in the order they were copied, and text is n
   // Copied words are words, not an attachment; so is an empty clipboard.
   assert.deepEqual(clipboardFiles({ items: [{ kind: "string", getAsFile: () => null }], files: [] }), []);
   assert.deepEqual(clipboardFiles({}), []);
+});
+
+test("readClipboardImages invokes read synchronously and extracts raster images", async () => {
+  let calledSync = false;
+  const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" });
+  const jpgBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" });
+  const pending = readClipboardImages({
+    read() {
+      calledSync = true;
+      return Promise.resolve([
+        {
+          types: ["text/html", "image/svg+xml", "image/png"],
+          async getType(type) {
+            assert.equal(type, "image/png");
+            return pngBlob;
+          },
+        },
+        {
+          types: ["image/jpeg"],
+          async getType() {
+            return jpgBlob;
+          },
+        },
+      ]);
+    },
+  });
+  // Must invoke navigator.clipboard.read() before any microtask so iOS Safari keeps user activation.
+  assert.equal(calledSync, true);
+  const res = await pending;
+  assert.equal(res.status, "ok");
+  assert.equal(res.files.length, 2);
+  assert.equal(res.files[0]?.name, "clipboard.png");
+  assert.equal(res.files[0]?.type, "image/png");
+  assert.equal(res.files[1]?.name, "clipboard.jpeg");
+  assert.equal(res.files[1]?.type, "image/jpeg");
+});
+
+test("readClipboardImages reports empty for text-only clipboard and denied when blocked", async () => {
+  const textOnly = await readClipboardImages({
+    read: async () => [
+      {
+        types: ["text/plain", "text/html"],
+        getType: async () => new Blob(["hello"], { type: "text/plain" }),
+      },
+    ],
+  });
+  assert.deepEqual(textOnly, { status: "empty" });
+
+  assert.deepEqual(await readClipboardImages(null), { status: "denied" });
+  assert.deepEqual(await readClipboardImages({}), { status: "denied" });
+  assert.deepEqual(
+    await readClipboardImages({
+      read: () => Promise.reject(new Error("NotAllowedError")),
+    }),
+    { status: "denied" },
+  );
+  assert.deepEqual(
+    await readClipboardImages({
+      read() {
+        throw new Error("sync failure");
+      },
+    }),
+    { status: "denied" },
+  );
+});
+
+test("decodeNativeClipboard converts iOS UIPasteboard payloads to Files and maps errors", async () => {
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const b64 = Buffer.from(bytes).toString("base64");
+  const ok = decodeNativeClipboard({ base64: b64, mime: "image/png", name: "clipboard.png" });
+  assert.equal(ok.status, "ok");
+  assert.equal(ok.file.name, "clipboard.png");
+  assert.equal(ok.file.type, "image/png");
+  assert.deepEqual(new Uint8Array(await ok.file.arrayBuffer()), bytes);
+
+  const fallbackName = decodeNativeClipboard({ base64: b64, mime: "image/jpeg" });
+  assert.equal(fallbackName.status, "ok");
+  assert.equal(fallbackName.file.name, "clipboard.jpeg");
+
+  assert.deepEqual(decodeNativeClipboard({ error: "too-big", size: 50_000_000 }), { status: "too-big", size: 50_000_000 });
+  assert.deepEqual(decodeNativeClipboard({}), { status: "empty" });
+  assert.deepEqual(decodeNativeClipboard(null), { status: "empty" });
+  assert.deepEqual(decodeNativeClipboard({ base64: "%%%not-valid-base64%%%", mime: "image/png" }), { status: "empty" });
 });
 
 test("a size follows the app's language and the reader's decimal mark", () => {

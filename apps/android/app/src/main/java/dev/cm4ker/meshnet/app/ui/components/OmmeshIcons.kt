@@ -349,6 +349,16 @@ object OmmeshIcons {
         )
     }
 
+    val Clipboard: ImageVector by lazy {
+        strokeIcon(
+            "Clipboard",
+            strokePaths = listOf(
+                "M9 5H6.5a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 17.5 5H15",
+                rectPath(9f, 3f, 6f, 4f, 1f)
+            )
+        )
+    }
+
     val Palette: ImageVector by lazy {
         strokeIcon(
             "Palette",

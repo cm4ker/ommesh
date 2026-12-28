@@ -126,6 +126,8 @@ export const CoverageIcon = icon('<path d="M13.25 7.67 10.75 12h-5l-2.5-4.33 2.5
 /** A file handed on: to the share sheet, or downloaded. */
 export const ShareIcon = icon('<path d="M12 14.5v-11M8 7.5l4-4 4 4"/><path d="M7 10.5H5.5v10h13v-10H17"/>');
 export const FileIcon = icon('<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/>');
+/** A clipboard with its top clip: pasting an image from the clipboard. */
+export const ClipboardIcon = icon('<path d="M9 5H6.5a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 17.5 5H15"/><rect x="9" y="3" width="6" height="4" rx="1"/>');
 /** A survey going to a coverage map on another site. */
 export const CloudUpIcon = icon('<path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="M12 12v9M8 16l4-4 4 4"/>');
 /** A survey that is on a coverage map. */

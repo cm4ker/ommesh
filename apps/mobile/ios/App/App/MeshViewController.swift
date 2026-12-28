@@ -11,6 +11,7 @@ class MeshViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(MeshRelayPlugin())
         bridge?.registerPluginInstance(ShareInPlugin())
         bridge?.registerPluginInstance(FormatMenuPlugin())
+        bridge?.registerPluginInstance(ClipboardAttachPlugin())
         bridge?.registerPluginInstance(FoldPlugin())
         MeshWatch.installSounds()
         if #available(iOS 27.1, *), let webView {
@@ -43,13 +44,25 @@ class MeshViewController: CAPBridgeViewController {
     }
 }
 
-/// The page's web view, whose menu over selected text carries the formatting while the
-/// composer offers it (iOS 16 and later, where that menu is built through `buildMenu`).
+/// The page's web view, whose edit menu carries formatting over selected text and
+/// "Paste image" when the composer is focused with an image on the pasteboard (iOS 16+).
 final class MeshWebView: WKWebView {
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard #available(iOS 16.0, *) else { return }
-        guard builder.system == .context, let offer = FormatMenuPlugin.offer, hasSelectedText else { return }
+        guard builder.system == .context else { return }
+
+        if let pasteTitle = ClipboardAttachPlugin.pasteTitle, UIPasteboard.general.hasImages {
+            let action = UIAction(title: pasteTitle) { _ in ClipboardAttachPlugin.pasteFromBoard() }
+            let pasteMenu = UIMenu(title: "", options: .displayInline, children: [action])
+            if builder.menu(for: .standardEdit) != nil {
+                builder.insertChild(pasteMenu, atEndOfMenu: .standardEdit)
+            } else {
+                builder.insertChild(pasteMenu, atEndOfMenu: .root)
+            }
+        }
+
+        guard let offer = FormatMenuPlugin.offer, hasSelectedText else { return }
         let actions = offer.items.map { item in
             UIAction(title: item.title) { _ in FormatMenuPlugin.pick(item.choice) }
         }
@@ -124,6 +137,120 @@ final class FormatMenuPlugin: CAPPlugin, CAPBridgedPlugin {
 
     static func pick(_ choice: String) {
         current?.notifyListeners("pick", data: ["choice": choice])
+    }
+}
+
+/// Reads copied images from `UIPasteboard.general` for `apps/web/src/lib/clipboardAttach.ts`:
+/// `window.Capacitor.Plugins.ClipboardAttach`.
+///
+/// - `readImage()`: `{ base64, mime, name }`, `{ error: "too-big", size }`, or `{}` when empty.
+/// - `set({ title })`: localized menu title while the composer has focus (`set({})` clears it).
+/// - Event: `paste` with the same payload when chosen from the iOS edit menu.
+@objc(ClipboardAttachPlugin)
+final class ClipboardAttachPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "ClipboardAttachPlugin"
+    let jsName = "ClipboardAttach"
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "readImage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "set", returnType: CAPPluginReturnPromise),
+    ]
+
+    private static let maxPhotoBytes = 40 * 1024 * 1024
+    /// Localized title for the edit menu while the composer has focus; read on the main thread.
+    static var pasteTitle: String?
+    private static weak var current: ClipboardAttachPlugin?
+
+    override func load() {
+        Self.current = self
+    }
+
+    @objc func set(_ call: CAPPluginCall) {
+        let title = call.getString("title")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        DispatchQueue.main.async {
+            Self.pasteTitle = (title?.isEmpty == false) ? title : nil
+            call.resolve()
+        }
+    }
+
+    @objc func readImage(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            Self.snapshotBoard { payload in
+                call.resolve(payload)
+            }
+        }
+    }
+
+    static func pasteFromBoard() {
+        DispatchQueue.main.async {
+            snapshotBoard { payload in
+                current?.notifyListeners("paste", data: payload)
+            }
+        }
+    }
+
+    /// Reads raw image data or `UIImage` on the main thread, then encodes off-main so large
+    /// screenshots never hitch the UI thread.
+    private static func snapshotBoard(completion: @escaping ([String: Any]) -> Void) {
+        let board = UIPasteboard.general
+        let rawTypes: [(uti: String, mime: String, name: String)] = [
+            ("public.png", "image/png", "clipboard.png"),
+            ("public.jpeg", "image/jpeg", "clipboard.jpg"),
+            ("org.webmproject.webp", "image/webp", "clipboard.webp"),
+            ("com.compuserve.gif", "image/gif", "clipboard.gif"),
+        ]
+        for entry in rawTypes {
+            if let data = board.data(forPasteboardType: entry.uti), !data.isEmpty {
+                encodeData(data, mime: entry.mime, name: entry.name, completion: completion)
+                return
+            }
+        }
+        guard let image = board.image else {
+            completion([:])
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hasAlpha: Bool
+            if let alpha = image.cgImage?.alphaInfo {
+                hasAlpha = alpha == .first || alpha == .last || alpha == .premultipliedFirst || alpha == .premultipliedLast
+            } else {
+                hasAlpha = false
+            }
+            let encoded: (Data, String, String)?
+            if hasAlpha, let png = image.pngData() {
+                encoded = (png, "image/png", "clipboard.png")
+            } else if let jpg = image.jpegData(compressionQuality: 0.92) {
+                encoded = (jpg, "image/jpeg", "clipboard.jpg")
+            } else if let png = image.pngData() {
+                encoded = (png, "image/png", "clipboard.png")
+            } else {
+                encoded = nil
+            }
+            guard let (data, mime, name) = encoded, !data.isEmpty else {
+                DispatchQueue.main.async { completion([:]) }
+                return
+            }
+            if data.count > maxPhotoBytes {
+                DispatchQueue.main.async { completion(["error": "too-big", "size": data.count]) }
+                return
+            }
+            let b64 = data.base64EncodedString()
+            DispatchQueue.main.async {
+                completion(["base64": b64, "mime": mime, "name": name])
+            }
+        }
+    }
+
+    private static func encodeData(_ data: Data, mime: String, name: String, completion: @escaping ([String: Any]) -> Void) {
+        if data.count > maxPhotoBytes {
+            completion(["error": "too-big", "size": data.count])
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let b64 = data.base64EncodedString()
+            DispatchQueue.main.async {
+                completion(["base64": b64, "mime": mime, "name": name])
+            }
+        }
     }
 }
 

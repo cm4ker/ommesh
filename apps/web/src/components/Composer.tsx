@@ -27,13 +27,14 @@ import { session, useSession } from "../lib/session.js";
 import { FORMAT_CHOICES, formatAround, formatKey, formatRuns, keysOf, plainText, toggleFormat, type FormatChoice, type FormatKind } from "../lib/textFormat.js";
 import { noteFormatSelection, offerFormatMenu } from "../lib/formatMenu.js";
 import { toast } from "../lib/toast.js";
-import { AttachError, MAX_FILE_BYTES, MAX_PHOTO_BYTES, attachmentsReady, clipboardFiles, compressPhoto, getAttachments, keyFor, kindOf, linkFor, nameOfPaste, pickFile, presignPut, putBytes, sizeText } from "../lib/attachments.js";
+import { AttachError, MAX_FILE_BYTES, MAX_PHOTO_BYTES, attachmentsReady, clipboardFiles, compressPhoto, getAttachments, keyFor, kindOf, linkFor, nameOfPaste, pickFile, presignPut, putBytes, readClipboardImages, sizeText } from "../lib/attachments.js";
+import { nativeClipboardAttach, offerNativeImagePaste, readNativeClipboardImage, type NativeClipboardResult } from "../lib/clipboardAttach.js";
 import { openRadioPage } from "../lib/nav.js";
 import { longestLink, shortenLink, ShortRefused, withShortLink } from "../lib/shortLink.js";
 import { usePreviewMode } from "../lib/linkPreview.js";
 import { showMenu, type MenuItem } from "../ui/Menu.js";
 import { Avatar } from "./Avatar.js";
-import { AttachIcon, CheckIcon, ClockIcon, CloseIcon, FileIcon, LocationIcon, PictureIcon, ReplyIcon, SendIcon, TextIcon, WavesIcon } from "./Icons.js";
+import { AttachIcon, CheckIcon, ClipboardIcon, ClockIcon, CloseIcon, FileIcon, LocationIcon, PictureIcon, ReplyIcon, SendIcon, TextIcon, WavesIcon } from "./Icons.js";
 import { t } from "../i18n/index.js";
 import { tx } from "../i18n/rich.js";
 
@@ -294,6 +295,37 @@ export function Composer({ conversation, title, reply, onReplyDone, onSent }: { 
     toast(t("chats.attach.notSet"), "", { label: t("chats.attach.setUp"), run: () => openRadioPage("attachments") }, t("chats.attach.notSetDetail"));
   };
 
+  const handleNativeClipboard = (res: NativeClipboardResult) => {
+    if (res.status === "ok") {
+      if (!attachmentsReady()) return askForBucket();
+      void pasteFiles([res.file]);
+      return;
+    }
+    if (res.status === "too-big") {
+      toast(t("chats.attach.photoTooBig", { size: sizeText(res.size), max: sizeText(MAX_PHOTO_BYTES) }), "error");
+      return;
+    }
+    toast(t("chats.attach.clipboardEmpty"));
+  };
+
+  const pasteFromClipboard = () => {
+    if (!attachmentsReady()) return askForBucket();
+    if (nativeClipboardAttach) {
+      void readNativeClipboardImage().then(handleNativeClipboard);
+      return;
+    }
+    // Called synchronously inside the tap handler so Safari and mobile Chrome keep user activation.
+    void readClipboardImages().then((res) => {
+      if (res.status === "ok") void pasteFiles(res.files);
+      else if (res.status === "empty") toast(t("chats.attach.clipboardEmpty"));
+      else toast(t("chats.attach.clipboardDenied"), "error", undefined, touch ? undefined : t("chats.attach.pasteHint", { keys: MAC ? "⌘V" : "Ctrl+V" }));
+    });
+  };
+
+  const nativePasteNow = useRef(handleNativeClipboard);
+  nativePasteNow.current = handleNativeClipboard;
+  useEffect(() => () => offerNativeImagePaste(null), []);
+
   // Удержание открывает меню, как у отправки; тап только говорит, как это работает.
   const attachPress = usePress(
     (at) => {
@@ -302,6 +334,7 @@ export function Composer({ conversation, title, reply, onReplyDone, onSent }: { 
         [
           { label: t("chats.attach.photo"), hint: t("chats.attach.photoHint"), icon: <PictureIcon size={17} />, onSelect: () => void choose("photo") },
           { label: t("chats.attach.file"), hint: t("chats.attach.fileHint"), icon: <FileIcon size={17} />, onSelect: () => void choose("file") },
+          { label: t("chats.attach.clipboard"), hint: t("chats.attach.clipboardHint"), icon: <ClipboardIcon size={17} />, onSelect: pasteFromClipboard },
         ],
         { title: t("chats.attach.menuTitle"), at },
       );
@@ -819,6 +852,7 @@ export function Composer({ conversation, title, reply, onReplyDone, onSent }: { 
               onFocus={(e) => {
                 setFocused(true);
                 offerFormatMenu((choice) => formatNow.current(choice));
+                offerNativeImagePaste((res) => nativePasteNow.current(res));
                 noteFormatSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd);
                 // Typing folds the place into a bar above the text: on a phone the keyboard takes the map's room.
                 if (place?.open) updatePlace(radio, conversation, { open: false });
@@ -827,6 +861,7 @@ export function Composer({ conversation, title, reply, onReplyDone, onSent }: { 
                 setFocused(false);
                 setPick(null);
                 offerFormatMenu(null);
+                offerNativeImagePaste(null);
               }}
             />
           </div>

@@ -64,6 +64,7 @@ export const ICON_CATALOG: IconEntry[] = [
   { name: "AttachIcon", Component: Icons.AttachIcon, androidName: "OmmeshIcons.Attach", group: "chat" },
   { name: "PictureIcon", Component: Icons.PictureIcon, androidName: "OmmeshIcons.Picture", group: "chat" },
   { name: "FileIcon", Component: Icons.FileIcon, androidName: "OmmeshIcons.FileIcon", group: "chat" },
+  { name: "ClipboardIcon", Component: Icons.ClipboardIcon, androidName: "OmmeshIcons.Clipboard", group: "chat" },
   { name: "PreviewIcon", Component: Icons.PreviewIcon, androidName: "OmmeshIcons.Preview", group: "chat" },
   { name: "SmileIcon", Component: Icons.SmileIcon, androidName: "OmmeshIcons.Smile", group: "chat" },
   { name: "PinIcon", Component: Icons.PinIcon, androidName: "OmmeshIcons.Pin", group: "chat" },

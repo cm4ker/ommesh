@@ -57,10 +57,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -149,7 +155,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -163,7 +168,9 @@ import dev.cm4ker.meshnet.app.attachments.AttachException
 import dev.cm4ker.meshnet.app.attachments.AttachKind
 import dev.cm4ker.meshnet.app.attachments.AttachmentsEngine
 import dev.cm4ker.meshnet.app.attachments.AttachmentsSettings
+import dev.cm4ker.meshnet.app.attachments.ClipboardAttachSource
 import dev.cm4ker.meshnet.app.attachments.PickedAttachment
+import dev.cm4ker.meshnet.app.attachments.StagedClipboardItem
 import dev.cm4ker.meshnet.app.location.LatLon
 import dev.cm4ker.meshnet.app.location.LocateProblem
 import dev.cm4ker.meshnet.app.location.PhoneLocationState
@@ -476,7 +483,21 @@ private class ConversationUiState(
         prefs.getStringSet("blocked_senders_$conversationId", null)?.toSet() ?: emptySet()
     )
     var unfoldedHiddenRuns by mutableStateOf<Set<String>>(emptySet())
-    var draft by mutableStateOf(TextFieldValue(initialDraft, selection = TextRange(initialDraft.length)))
+    val draftState = TextFieldState(
+        initialText = initialDraft,
+        initialSelection = TextRange(initialDraft.length)
+    )
+    val draftText: String get() = draftState.text.toString()
+    val draftSelection: TextRange get() = draftState.selection
+    fun setDraft(text: String, selection: TextRange = TextRange(text.length)) {
+        val start = selection.start.coerceIn(0, text.length)
+        val end = selection.end.coerceIn(0, text.length)
+        draftState.edit {
+            replace(0, length, text)
+            this.selection = TextRange(start, end)
+        }
+    }
+    var attachRun by mutableIntStateOf(0)
     private var appliedInitialFindSender: String? = initialFindSender
     var searching by mutableStateOf(!initialFindSender.isNullOrBlank())
     var searchQuery by mutableStateOf("")
@@ -537,9 +558,11 @@ private class ConversationUiState(
         }
     }
 
-    fun dropStaged() {
+    fun dropStaged(context: Context) {
+        attachRun++
         uploadJob?.cancel()
         uploadJob = null
+        AttachmentsEngine.cleanupStagedTempFile(context, staged?.picked?.uri)
         staged = null
     }
 }
@@ -768,92 +791,237 @@ private class ConversationActions(
     }
 
     fun insertLink(link: String) {
-        val current = ui.draft.text
+        val current = ui.draftText
         val glue = if (current.trim().isEmpty()) "" else " "
         val next = current + glue + link
-        ui.draft = TextFieldValue(next, selection = TextRange(next.length))
+        ui.setDraft(next)
         val clean = if (ui.autoQuoteLine.isNotEmpty() && next.startsWith(ui.autoQuoteLine)) {
             next.removePrefix(ui.autoQuoteLine)
         } else next
         callbacks.onDraftChange(clean)
     }
 
-    fun startUpload(kind: AttachKind, picked: PickedAttachment) {
-        if (kind == AttachKind.FILE && picked.size > AttachmentsEngine.MAX_FILE_BYTES) {
+    private fun reportTooBig(kind: AttachKind, name: String, size: Long) {
+        if (kind == AttachKind.FILE) {
             overlay.showToast(
                 title = OmmeshI18n.t(
                     "chats.attach.tooBig",
-                    "name" to picked.name,
-                    "size" to AttachmentsEngine.sizeText(picked.size),
-                    "max" to AttachmentsEngine.sizeText(AttachmentsEngine.MAX_FILE_BYTES)
+                    "name" to name,
+                    "size" to AttachmentsEngine.sizeText(size),
+                    "max" to AttachmentsEngine.sizeText(AttachmentsEngine.MAX_FILE_BYTES),
+                    lang = derived.lang
                 ),
                 isError = true
             )
-            return
-        }
-        if (kind == AttachKind.PHOTO && picked.size > AttachmentsEngine.MAX_PHOTO_BYTES) {
+        } else {
             overlay.showToast(
                 title = OmmeshI18n.t(
                     "chats.attach.photoTooBig",
-                    "size" to AttachmentsEngine.sizeText(picked.size),
-                    "max" to AttachmentsEngine.sizeText(AttachmentsEngine.MAX_PHOTO_BYTES)
+                    "size" to AttachmentsEngine.sizeText(size),
+                    "max" to AttachmentsEngine.sizeText(AttachmentsEngine.MAX_PHOTO_BYTES),
+                    lang = derived.lang
                 ),
                 isError = true
             )
-            return
         }
-        ui.uploadJob?.cancel()
-        val id = "${System.currentTimeMillis()}-${picked.hashCode()}"
-        ui.uploadJob = derived.scope.launch {
-            var uploadBytes: ByteArray? = null
-            var uploadName = picked.name
-            var uploadMime = picked.mimeType
-            var uploadSize = picked.size
-            var thumb: Bitmap? = null
+    }
 
-            if (kind == AttachKind.PHOTO) {
-                ui.staged = StagedAttachment(id, kind, picked, picked.size, null, StagedPhase.UPLOADING, 0f)
-                val compressed = runCatching { AttachmentsEngine.compressPhoto(context, picked) }.getOrNull()
-                if (compressed == null) {
-                    ui.staged = StagedAttachment(id, kind, picked, picked.size, null, StagedPhase.ERROR, 0f, AttachErrorCode.PHOTO)
+    private fun takesAttachment(kind: AttachKind, picked: PickedAttachment): Boolean {
+        if (kind == AttachKind.FILE && picked.size > AttachmentsEngine.MAX_FILE_BYTES) {
+            reportTooBig(kind, picked.name, picked.size)
+            return false
+        }
+        if (kind == AttachKind.PHOTO && picked.size > AttachmentsEngine.MAX_PHOTO_BYTES) {
+            reportTooBig(kind, picked.name, picked.size)
+            return false
+        }
+        return true
+    }
+
+    private suspend fun uploadOne(kind: AttachKind, picked: PickedAttachment): Boolean {
+        val id = "${System.currentTimeMillis()}-${picked.hashCode()}"
+        var uploadBytes: ByteArray? = null
+        var uploadName = picked.name
+        var uploadMime = picked.mimeType
+        var uploadSize = picked.size
+        var thumb: Bitmap? = null
+
+        if (kind == AttachKind.PHOTO) {
+            ui.staged = StagedAttachment(id, kind, picked, picked.size, null, StagedPhase.UPLOADING, 0f)
+            val compressed = runCatching { AttachmentsEngine.compressPhoto(context, picked) }.getOrNull()
+            if (compressed == null) {
+                ui.staged = StagedAttachment(id, kind, picked, picked.size, null, StagedPhase.ERROR, 0f, AttachErrorCode.PHOTO)
+                return false
+            }
+            uploadBytes = compressed.bytes
+            uploadName = compressed.name
+            uploadMime = compressed.mimeType
+            uploadSize = compressed.bytes.size.toLong()
+            thumb = compressed.thumb
+        }
+
+        ui.staged = StagedAttachment(id, kind, picked, uploadSize, thumb, StagedPhase.UPLOADING, 0f)
+        return try {
+            val settings = AttachmentsEngine.load(context)
+            val key = AttachmentsEngine.keyFor(kind, uploadName, uploadMime)
+            val putUrl = AttachmentsEngine.presignPut(settings, key)
+            AttachmentsEngine.putBytes(
+                url = putUrl,
+                contentLength = uploadSize,
+                openStream = {
+                    uploadBytes?.inputStream()
+                        ?: context.contentResolver.openInputStream(picked.uri)
+                        ?: throw AttachException(AttachErrorCode.NETWORK)
+                },
+                fileName = uploadName,
+                contentType = uploadMime,
+                onProgress = { share ->
+                    ui.staged = ui.staged?.takeIf { it.id == id }?.copy(progress = share)
+                }
+            )
+            ui.staged = null
+            AttachmentsEngine.cleanupStagedTempFile(context, picked.uri)
+            insertLink(AttachmentsEngine.linkFor(key, settings))
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: AttachException) {
+            ui.staged = ui.staged?.takeIf { it.id == id }?.copy(phase = StagedPhase.ERROR, errorCode = e.code, statusCode = e.status)
+            false
+        } catch (_: Throwable) {
+            ui.staged = ui.staged?.takeIf { it.id == id }?.copy(phase = StagedPhase.ERROR, errorCode = AttachErrorCode.NETWORK, statusCode = 0)
+            false
+        }
+    }
+
+    fun startUpload(kind: AttachKind, picked: PickedAttachment) {
+        if (!takesAttachment(kind, picked)) return
+        val prevUri = ui.staged?.picked?.uri
+        if (prevUri != null && prevUri != picked.uri) {
+            AttachmentsEngine.cleanupStagedTempFile(context, prevUri)
+        }
+        val runId = ++ui.attachRun
+        ui.uploadJob?.cancel()
+        ui.uploadJob = derived.scope.launch {
+            if (uploadOne(kind, picked) && ui.attachRun == runId) {
+                ui.uploadJob = null
+            }
+        }
+    }
+
+    /**
+     * Stages every pasted clipboard/IME item immediately while its temporary URI permission is
+     * valid, then compresses and uploads them one after another. A failure stops the queue and
+     * keeps the staged cache file so Retry works even after the clipboard changes.
+     */
+    fun startClipboardSources(sources: List<ClipboardAttachSource>, keepAlive: Any? = null) {
+        if (sources.isEmpty()) return
+        AttachmentsEngine.cleanupStagedTempFile(context, ui.staged?.picked?.uri)
+        val runId = ++ui.attachRun
+        ui.uploadJob?.cancel()
+        ui.uploadJob = derived.scope.launch {
+            val stagedItems = mutableListOf<StagedClipboardItem>()
+            try {
+                for (source in sources) {
+                    if (ui.attachRun != runId) return@launch
+                    stagedItems.add(AttachmentsEngine.stageClipboardSource(context, source))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                for (item in stagedItems) {
+                    if (item is StagedClipboardItem.Ready) {
+                        AttachmentsEngine.cleanupStagedTempFile(context, item.picked.uri)
+                    }
+                }
+                throw e
+            } finally {
+                // Keep any IME InputContentInfo Parcelable strongly reachable until staging finishes.
+                if (keepAlive != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N_MR1) {
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        val info = (keepAlive as? android.os.Bundle)
+                            ?.getParcelable<android.view.inputmethod.InputContentInfo>("EXTRA_INPUT_CONTENT_INFO")
+                        info?.releasePermission()
+                    }
+                }
+            }
+
+            for ((idx, item) in stagedItems.withIndex()) {
+                if (ui.attachRun != runId) {
+                    for (rest in idx until stagedItems.size) {
+                        val rem = stagedItems[rest]
+                        if (rem is StagedClipboardItem.Ready) {
+                            AttachmentsEngine.cleanupStagedTempFile(context, rem.picked.uri)
+                        }
+                    }
                     return@launch
                 }
-                uploadBytes = compressed.bytes
-                uploadName = compressed.name
-                uploadMime = compressed.mimeType
-                uploadSize = compressed.bytes.size.toLong()
-                thumb = compressed.thumb
-            }
-
-            ui.staged = StagedAttachment(id, kind, picked, uploadSize, thumb, StagedPhase.UPLOADING, 0f)
-            try {
-                val settings = AttachmentsEngine.load(context)
-                val key = AttachmentsEngine.keyFor(kind, uploadName, uploadMime)
-                val putUrl = AttachmentsEngine.presignPut(settings, key)
-                AttachmentsEngine.putBytes(
-                    url = putUrl,
-                    contentLength = uploadSize,
-                    openStream = {
-                        uploadBytes?.inputStream()
-                            ?: context.contentResolver.openInputStream(picked.uri)
-                            ?: throw AttachException(AttachErrorCode.NETWORK)
-                    },
-                    fileName = uploadName,
-                    contentType = uploadMime,
-                    onProgress = { share ->
-                        ui.staged = ui.staged?.takeIf { it.id == id }?.copy(progress = share)
+                when (item) {
+                    is StagedClipboardItem.TooBig -> reportTooBig(item.kind, item.name, item.size)
+                    StagedClipboardItem.Unreadable -> overlay.showToast(
+                        title = OmmeshI18n.t("chats.attach.photoFailed", lang = derived.lang),
+                        isError = true
+                    )
+                    is StagedClipboardItem.Ready -> {
+                        val ok = try {
+                            uploadOne(item.kind, item.picked)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            for (rest in idx until stagedItems.size) {
+                                val rem = stagedItems[rest]
+                                if (rem is StagedClipboardItem.Ready) {
+                                    AttachmentsEngine.cleanupStagedTempFile(context, rem.picked.uri)
+                                }
+                            }
+                            throw e
+                        }
+                        if (!ok) {
+                            // Keep the failed item's cache file for Retry; drop any unstarted files behind it.
+                            for (rest in (idx + 1) until stagedItems.size) {
+                                val rem = stagedItems[rest]
+                                if (rem is StagedClipboardItem.Ready) {
+                                    AttachmentsEngine.cleanupStagedTempFile(context, rem.picked.uri)
+                                }
+                            }
+                            return@launch
+                        }
                     }
-                )
-                ui.staged = null
-                ui.uploadJob = null
-                insertLink(AttachmentsEngine.linkFor(key, settings))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: AttachException) {
-                ui.staged = ui.staged?.takeIf { it.id == id }?.copy(phase = StagedPhase.ERROR, errorCode = e.code, statusCode = e.status)
-            } catch (_: Throwable) {
-                ui.staged = ui.staged?.takeIf { it.id == id }?.copy(phase = StagedPhase.ERROR, errorCode = AttachErrorCode.NETWORK, statusCode = 0)
+                }
             }
+            if (ui.attachRun == runId) {
+                ui.uploadJob = null
+            }
+        }
+    }
+
+    fun pasteFromClipboard() {
+        if (!AttachmentsEngine.attachmentsReady(derived.attachSettings)) {
+            askForBucket()
+            return
+        }
+        val sources = AttachmentsEngine.readClipboardSources(context)
+        if (sources.isEmpty()) {
+            overlay.showToast(OmmeshI18n.t("chats.attach.clipboardEmpty", lang = derived.lang))
+            return
+        }
+        startClipboardSources(sources)
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    fun handleReceivedContent(content: TransferableContent): TransferableContent? {
+        val clip = content.clipEntry.clipData
+        val sources = AttachmentsEngine.extractClipboardSources(context, clip, allowInlineDataUri = true)
+        if (sources.isEmpty()) return content
+        if (!AttachmentsEngine.attachmentsReady(derived.attachSettings)) {
+            askForBucket()
+        } else {
+            startClipboardSources(sources, keepAlive = content.platformTransferableContent?.extras)
+        }
+        val desc = clip.description
+        return content.consume { item ->
+            AttachmentsEngine.isAttachableClipItem(context, item, desc) ||
+                (item.uri == null && (
+                    item.htmlText?.contains("data:image/", ignoreCase = true) == true ||
+                        item.text?.toString()?.contains("data:image/", ignoreCase = true) == true
+                    ))
         }
     }
 
@@ -956,28 +1124,30 @@ private class ConversationActions(
             placeFallback = OmmeshI18n.t("chats.place.preview", lang = derived.lang)
         )
         val quoteLine = if (snippet.isNotEmpty()) ">$snippet\n" else ""
-        val base = if (ui.autoQuoteLine.isNotEmpty() && ui.draft.text.startsWith(ui.autoQuoteLine)) {
-            ui.draft.text.removePrefix(ui.autoQuoteLine)
+        val curText = ui.draftText
+        val base = if (ui.autoQuoteLine.isNotEmpty() && curText.startsWith(ui.autoQuoteLine)) {
+            curText.removePrefix(ui.autoQuoteLine)
         } else {
-            ui.draft.text
+            curText
         }
         val nextDraft = quoteLine + base
         ui.replyTarget = msg
         ui.autoQuoteLine = quoteLine
-        ui.draft = TextFieldValue(nextDraft, selection = TextRange(nextDraft.length))
+        ui.setDraft(nextDraft)
         callbacks.onDraftChange(base)
         runCatching { overlay.composerFocusRequester.requestFocus() }
     }
 
     fun cancelReply() {
-        val nextDraft = if (ui.autoQuoteLine.isNotEmpty() && ui.draft.text.startsWith(ui.autoQuoteLine)) {
-            ui.draft.text.removePrefix(ui.autoQuoteLine)
+        val curText = ui.draftText
+        val nextDraft = if (ui.autoQuoteLine.isNotEmpty() && curText.startsWith(ui.autoQuoteLine)) {
+            curText.removePrefix(ui.autoQuoteLine)
         } else {
-            ui.draft.text
+            curText
         }
         ui.replyTarget = null
         ui.autoQuoteLine = ""
-        ui.draft = TextFieldValue(nextDraft, selection = TextRange(nextDraft.length))
+        ui.setDraft(nextDraft)
         callbacks.onDraftChange(nextDraft)
     }
 
@@ -1074,7 +1244,7 @@ private class ConversationActions(
             callbacks.onSend(wireFull)
         }
         ui.pinnedToBottom = true
-        ui.draft = TextFieldValue("")
+        ui.setDraft("")
         ui.replyTarget = null
         ui.autoQuoteLine = ""
         ui.cursiveOverride = false
@@ -1082,18 +1252,18 @@ private class ConversationActions(
     }
 
     fun replaceShortLink(originalText: String, shortUrl: String) {
-        val cur = ui.draft.text
+        val cur = ui.draftText
         val idx = cur.indexOf(originalText)
         if (idx >= 0) {
             val next = cur.substring(0, idx) + shortUrl + cur.substring(idx + originalText.length)
-            ui.draft = TextFieldValue(next, selection = TextRange(next.length))
+            ui.setDraft(next)
             callbacks.onDraftChange(next)
         }
     }
 
     fun sendSplitParts(parts: List<String>, firstLead: String) {
         ui.pinnedToBottom = true
-        ui.draft = TextFieldValue("")
+        ui.setDraft("")
         ui.replyTarget = null
         ui.autoQuoteLine = ""
         ui.cursiveOverride = false
@@ -1105,13 +1275,11 @@ private class ConversationActions(
     }
 
     fun toggleSelectionFormat(choice: ComposerFormatChoice) {
-        val start = ui.draft.selection.min
-        val end = ui.draft.selection.max
-        val res = TextFormat.toggleSelectionFormat(ui.draft.text, start, end, choice) ?: return
-        ui.draft = TextFieldValue(
-            text = res.text,
-            selection = TextRange(res.start, res.end)
-        )
+        val sel = ui.draftSelection
+        val start = sel.min
+        val end = sel.max
+        val res = TextFormat.toggleSelectionFormat(ui.draftText, start, end, choice) ?: return
+        ui.setDraft(res.text, TextRange(res.start, res.end))
         val clean = if (ui.autoQuoteLine.isNotEmpty() && res.text.startsWith(ui.autoQuoteLine)) {
             res.text.removePrefix(ui.autoQuoteLine)
         } else res.text
@@ -1120,11 +1288,12 @@ private class ConversationActions(
 
     fun pickMention(mention: MentionQuery, who: String) {
         val tag = ComposerEngine.mentionOf(who)
-        val start = mention.start
-        val end = ui.draft.selection.start.coerceAtLeast(start)
-        val next = ui.draft.text.substring(0, start) + tag + ui.draft.text.substring(end)
+        val curText = ui.draftText
+        val start = mention.start.coerceIn(0, curText.length)
+        val end = ui.draftSelection.start.coerceIn(start, curText.length)
+        val next = curText.substring(0, start) + tag + curText.substring(end)
         val caret = start + tag.length
-        ui.draft = TextFieldValue(next, selection = TextRange(caret))
+        ui.setDraft(next, TextRange(caret))
         callbacks.onDraftChange(next)
     }
 
@@ -1719,7 +1888,8 @@ private fun rememberComposerMetrics(
 ): ConversationComposerMetrics {
     val snapshot = config.snapshot
     val appPrefs = derived.appPrefs
-    val draft = ui.draft
+    val draftText = ui.draftText
+    val draftSelection = ui.draftSelection
     val mentionPrefix = remember(ui.replyTarget, derived.isMany, derived.title, snapshot.selfInfo?.name) {
         val rt = ui.replyTarget ?: return@remember ""
         val who = rt.senderName?.ifBlank { null }
@@ -1727,11 +1897,11 @@ private fun rememberComposerMetrics(
         if (derived.isMany && !who.isNullOrBlank()) "@[$who] " else ""
     }
     val mentionBytes = remember(mentionPrefix) { mentionPrefix.toByteArray(Charsets.UTF_8).size }
-    val userBodyAfterQuote = remember(draft.text, ui.autoQuoteLine) {
-        if (ui.autoQuoteLine.isNotEmpty() && draft.text.startsWith(ui.autoQuoteLine)) {
-            draft.text.removePrefix(ui.autoQuoteLine).trim()
+    val userBodyAfterQuote = remember(draftText, ui.autoQuoteLine) {
+        if (ui.autoQuoteLine.isNotEmpty() && draftText.startsWith(ui.autoQuoteLine)) {
+            draftText.removePrefix(ui.autoQuoteLine).trim()
         } else {
-            draft.text.trim()
+            draftText.trim()
         }
     }
     val emptyText = userBodyAfterQuote.isEmpty()
@@ -1751,7 +1921,7 @@ private fun rememberComposerMetrics(
             pathBytes = if (derived.isChannel) 0 else ComposerEngine.pathBytes(derived.targetContact?.outPathLen ?: 0xff)
         )
     }
-    val bodyTrim = if (emptyText) "" else draft.text.trim()
+    val bodyTrim = if (emptyText) "" else draftText.trim()
     val packOn = appPrefs.lookalikesExact || appPrefs.lookalikesNear || appPrefs.lookalikesCursive || ui.cursiveOverride
     val packNear = appPrefs.lookalikesNear || ui.cursiveOverride
     val packCursive = appPrefs.lookalikesCursive || ui.cursiveOverride
@@ -1793,9 +1963,9 @@ private fun rememberComposerMetrics(
     }
     val uploading = ui.staged?.phase == StagedPhase.UPLOADING
 
-    val activeMention = remember(draft, derived.isMany) {
-        if (!derived.isMany || draft.selection.start != draft.selection.end) null
-        else ComposerEngine.mentionQuery(draft.text, draft.selection.start)
+    val activeMention = remember(draftText, draftSelection, derived.isMany) {
+        if (!derived.isMany || draftSelection.start != draftSelection.end) null
+        else ComposerEngine.mentionQuery(draftText, draftSelection.start)
     }
     val mentionPeople = remember(
         activeMention != null,
@@ -1836,11 +2006,11 @@ private fun rememberComposerMetrics(
     }
 
     val hasComposerSelection = !ui.selecting && !ui.searching && !derived.isReadOnlyFooter &&
-        draft.selection.length > 0 && draft.text.isNotEmpty()
-    val activeFormatChoices = remember(draft.text, draft.selection, hasComposerSelection) {
+        draftSelection.length > 0 && draftText.isNotEmpty()
+    val activeFormatChoices = remember(draftText, draftSelection, hasComposerSelection) {
         if (!hasComposerSelection) emptySet()
         else ComposerFormatChoice.entries
-            .filter { ch -> TextFormat.isSelectionFormatted(draft.text, draft.selection.min, draft.selection.max, ch) }
+            .filter { ch -> TextFormat.isSelectionFormatted(draftText, draftSelection.min, draftSelection.max, ch) }
             .toSet()
     }
 
@@ -1885,6 +2055,29 @@ private fun ConversationPreEffects(
     val context = LocalContext.current
     val conversationId = config.conversationId
     val currentUnread = config.snapshot.unread[conversationId] ?: 0
+
+    // Persist typed or pasted text edits to DraftsStore whenever the composer state changes.
+    val latestOnDraftChange by rememberUpdatedState(callbacks.onDraftChange)
+    LaunchedEffect(ui.draftState) {
+        var lastClean = config.initialDraft
+        snapshotFlow { ui.draftState.text.toString() }
+            .collect { current ->
+                val clean = if (ui.autoQuoteLine.isNotEmpty() && current.startsWith(ui.autoQuoteLine)) {
+                    current.removePrefix(ui.autoQuoteLine)
+                } else {
+                    current
+                }
+                if (clean != lastClean) {
+                    lastClean = clean
+                    latestOnDraftChange(clean)
+                }
+            }
+    }
+    DisposableEffect(ui) {
+        onDispose {
+            AttachmentsEngine.cleanupStagedTempFile(context, ui.staged?.picked?.uri)
+        }
+    }
 
     // Track whether the viewport is currently at the live bottom of the conversation.
     val isAtBottom by remember(derived.listState, derived.displayItems.size) {
@@ -3330,7 +3523,7 @@ private fun ConversationMessageFeed(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationComposerSection(
     config: ConversationConfig,
@@ -3348,14 +3541,14 @@ private fun ConversationComposerSection(
     val conversationId = config.conversationId
     val radioKey = derived.radioKey
     val place = derived.place
-    val draft = ui.draft
+    val draftText = ui.draftText
 
     // Overflow recovery options
-    val longLink = remember(composer.overLimit, draft.text, derived.previewsAllowed) {
-        if (composer.overLimit && derived.previewsAllowed) ComposerEngine.longestLink(draft.text) else null
+    val longLink = remember(composer.overLimit, draftText, derived.previewsAllowed) {
+        if (composer.overLimit && derived.previewsAllowed) ComposerEngine.longestLink(draftText) else null
     }
-    val hasCyr = remember(composer.overLimit, draft.text) {
-        composer.overLimit && ComposerEngine.hasCyrillic(draft.text)
+    val hasCyr = remember(composer.overLimit, draftText) {
+        composer.overLimit && ComposerEngine.hasCyrillic(draftText)
     }
     val cursiveCost = remember(composer.overLimit, composer.packCursive, hasCyr, composer.bodyTrim) {
         if (!composer.overLimit || composer.packCursive || !hasCyr) null
@@ -3581,7 +3774,7 @@ private fun ConversationComposerSection(
                             .clip(boxShape)
                             .border(
                                 1.dp,
-                                if (draft.text.isNotEmpty() || ui.replyTarget != null || place != null) c.textFaint else c.borderStrong,
+                                if (draftText.isNotEmpty() || ui.replyTarget != null || place != null) c.textFaint else c.borderStrong,
                                 boxShape
                             )
                     ) {
@@ -3771,8 +3964,8 @@ private fun ConversationComposerSection(
                                                     i18n("chats.composer.minusBytes", "bytes" to (composer.packedBodyBytes - translitCost))
                                                 }
                                             ) {
-                                                val next = ComposerEngine.translit(draft.text)
-                                                ui.draft = TextFieldValue(next, selection = TextRange(next.length))
+                                                val next = ComposerEngine.translit(draftText)
+                                                ui.setDraft(next)
                                                 callbacks.onDraftChange(next)
                                             }
                                         }
@@ -3787,11 +3980,17 @@ private fun ConversationComposerSection(
                                 AttachComposerBar(
                                     staged = curStaged,
                                     onRetry = { actions.startUpload(curStaged.kind, curStaged.picked) },
-                                    onCancel = { ui.dropStaged() }
+                                    onCancel = { ui.dropStaged(context) }
                                 )
                             }
 
                             // Composer input row
+                            val latestActions by rememberUpdatedState(actions)
+                            val receiveContentListener = remember {
+                                ReceiveContentListener { transferableContent ->
+                                    latestActions.handleReceivedContent(transferableContent)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3806,23 +4005,14 @@ private fun ConversationComposerSection(
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     BasicTextField(
-                                        value = draft,
-                                        onValueChange = {
-                                            ui.draft = it
-                                            val cleanDraft = if (ui.autoQuoteLine.isNotEmpty() && it.text.startsWith(ui.autoQuoteLine)) {
-                                                it.text.removePrefix(ui.autoQuoteLine)
-                                            } else {
-                                                it.text
-                                            }
-                                            callbacks.onDraftChange(cleanDraft)
-                                        },
+                                        state = ui.draftState,
                                         textStyle = LocalTextStyle.current.copy(
                                             color = c.text,
                                             fontSize = 16.sp,
                                             lineHeight = 22.sp
                                         ),
                                         cursorBrush = SolidColor(c.accent),
-                                        maxLines = 5,
+                                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 5),
                                         keyboardOptions = KeyboardOptions(
                                             capitalization = KeyboardCapitalization.Sentences,
                                             autoCorrectEnabled = true,
@@ -3830,6 +4020,7 @@ private fun ConversationComposerSection(
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .contentReceiver(receiveContentListener)
                                             .focusRequester(overlay.composerFocusRequester)
                                             .onPreviewKeyEvent { event ->
                                                 val native = event.nativeKeyEvent
@@ -3855,10 +4046,12 @@ private fun ConversationComposerSection(
                                                         true
                                                     }
                                                     HardwareEnterAction.INSERT_NEWLINE -> {
-                                                        val start = draft.selection.min.coerceIn(0, draft.text.length)
-                                                        val end = draft.selection.max.coerceIn(start, draft.text.length)
-                                                        val nextText = draft.text.substring(0, start) + "\n" + draft.text.substring(end)
-                                                        ui.draft = TextFieldValue(nextText, selection = TextRange(start + 1))
+                                                        val cur = ui.draftText
+                                                        val sel = ui.draftSelection
+                                                        val start = sel.min.coerceIn(0, cur.length)
+                                                        val end = sel.max.coerceIn(start, cur.length)
+                                                        val nextText = cur.substring(0, start) + "\n" + cur.substring(end)
+                                                        ui.setDraft(nextText, TextRange(start + 1))
                                                         val cleanDraft = if (ui.autoQuoteLine.isNotEmpty() && nextText.startsWith(ui.autoQuoteLine)) {
                                                             nextText.removePrefix(ui.autoQuoteLine)
                                                         } else {
@@ -3952,7 +4145,7 @@ private fun ConversationComposerSection(
                             }
 
                             // 16-byte cipher block meter
-                            if (draft.text.isNotEmpty() || ui.replyTarget != null || place != null) {
+                            if (draftText.isNotEmpty() || ui.replyTarget != null || place != null) {
                                 val fraction = ((composer.cost.prefix + composer.cost.used).toFloat() / composer.ceiling.toFloat()).coerceIn(0.02f, 1f)
                                 val barColor = when {
                                     composer.overLimit -> c.danger
@@ -4535,6 +4728,7 @@ private fun ConversationDialogsAndSheets(
         AttachMenuSheet(
             onPickPhoto = { actions.launchers.launchPhoto() },
             onPickFile = { actions.launchers.launchFile() },
+            onPasteClipboard = { actions.pasteFromClipboard() },
             onDismiss = { overlay.attachMenuOpen = false }
         )
     }

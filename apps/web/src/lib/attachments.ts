@@ -357,6 +357,68 @@ export function clipboardFiles(clip: ClipboardFiles): File[] {
   return clip.files ? Array.from(clip.files) : [];
 }
 
+/** Minimal Async Clipboard API surface needed to read copied images on mobile and desktop browsers. */
+export interface AsyncClipboardLike {
+  read?: () => Promise<Iterable<{ types: readonly string[]; getType(type: string): Promise<Blob> }>>;
+}
+
+export type ClipboardReadResult =
+  | { status: "ok"; files: File[] }
+  | { status: "empty" }
+  | { status: "denied" };
+
+const PREFERRED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+function pickImageMime(types: readonly string[]): string | null {
+  for (const preferred of PREFERRED_IMAGE_TYPES) {
+    const found = types.find((type) => type.toLowerCase() === preferred);
+    if (found) return found;
+  }
+  const raster = types.find((type) => {
+    const lower = type.toLowerCase();
+    return lower.startsWith("image/") && lower !== "image/svg+xml";
+  });
+  return raster ?? types.find((type) => type.toLowerCase().startsWith("image/")) ?? null;
+}
+
+/**
+ * Reads copied images through the Async Clipboard API. Calls `clip.read()`
+ * synchronously before any await so Safari on iOS and mobile Chrome keep the
+ * user gesture that opened the action.
+ */
+export function readClipboardImages(
+  clip: AsyncClipboardLike | null = typeof navigator !== "undefined" ? (navigator.clipboard as AsyncClipboardLike | undefined) ?? null : null,
+): Promise<ClipboardReadResult> {
+  if (!clip || typeof clip.read !== "function") {
+    return Promise.resolve({ status: "denied" });
+  }
+  let reading: Promise<Iterable<{ types: readonly string[]; getType(type: string): Promise<Blob> }>>;
+  try {
+    reading = clip.read();
+  } catch {
+    return Promise.resolve({ status: "denied" });
+  }
+  return reading.then(
+    async (items) => {
+      const files: File[] = [];
+      for (const item of items) {
+        const type = pickImageMime(item.types);
+        if (!type) continue;
+        try {
+          const blob = await item.getType(type);
+          if (!blob || blob.size === 0) continue;
+          const mime = blob.type || type;
+          files.push(new File([blob], nameOfPaste(new File([], "", { type: mime })), { type: mime }));
+        } catch {
+          // Skip an unreadable clipboard entry and continue with any remaining images.
+        }
+      }
+      return files.length > 0 ? { status: "ok", files } : { status: "empty" };
+    },
+    () => ({ status: "denied" }),
+  );
+}
+
 let cancelPendingPick: (() => void) | null = null;
 
 /** Asks the disk, or the camera, for one file; null when the picker was put away. */

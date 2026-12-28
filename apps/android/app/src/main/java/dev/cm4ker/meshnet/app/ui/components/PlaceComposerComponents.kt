@@ -1008,6 +1008,7 @@ fun AttachComposerBar(
 fun AttachMenuSheet(
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
+    onPasteClipboard: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val c = LocalOmmeshColors.current
@@ -1055,6 +1056,15 @@ fun AttachMenuSheet(
                 onClick = {
                     onDismiss()
                     onPickFile()
+                }
+            )
+            AttachMenuOptionRow(
+                icon = OmmeshIcons.Clipboard,
+                label = i18n("chats.attach.clipboard"),
+                hint = i18n("chats.attach.clipboardHint"),
+                onClick = {
+                    onDismiss()
+                    onPasteClipboard()
                 }
             )
         }

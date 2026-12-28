@@ -51,7 +51,7 @@ use windows::Devices::Enumeration::{
 };
 use windows::Foundation::{Deferral, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter};
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
 use windows_future::{AsyncStatus, IAsyncOperation};
 
@@ -787,11 +787,17 @@ fn finish_pairing(
     }
 }
 
-/// Runs BLE pairing on its own STA thread. When Windows asks for a PIN (`ProvidePin`),
-/// the pairing is held open via `args.GetDeferral()` and `started_tx` is told `PairStart::Pin`:
-/// by that point Windows has already exchanged SMP keys with the radio, so a radio with a
-/// dynamic per-pairing PIN is showing it on its screen. Once the user submits the PIN (or
-/// cancels), the deferral is completed and the pairing finishes.
+/// Runs BLE pairing on its own multi-threaded apartment thread. When Windows asks for a PIN
+/// (`ProvidePin`), the pairing is held open via `args.GetDeferral()` and `started_tx` is told
+/// `PairStart::Pin`: by that point Windows has already exchanged SMP keys with the radio, so a
+/// radio with a dynamic per-pairing PIN is showing it on its screen. Once the user submits the
+/// PIN (or cancels), the deferral is completed and the pairing finishes.
+///
+/// Pairing must run in an MTA, not an STA: `DeviceInformationCustomPairing::PairingRequested`
+/// fires on a WinRT thread-pool (MTA) thread, and calling `AcceptWithPin` / `Deferral::Complete`
+/// from an STA thread returns `S_OK` while Windows silently drops the passkey and times out 20 s
+/// later, wedging `DeviceAssociationService` with `DevicePairingResultStatus(15)`. Unlike GATT
+/// service discovery (which lives on the STA worker), custom pairing does not need an STA.
 fn run_pairing(
     mac: u64,
     started_tx: Sender<Result<PairStart, String>>,
@@ -799,11 +805,22 @@ fn run_pairing(
     finished: Arc<Mutex<Option<Result<String, String>>>>,
     _exited: Sender<()>,
 ) {
+    struct MtaGuard(bool);
+    impl Drop for MtaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: balances the successful `RoInitialize` on this thread after every
+                // WinRT object declared below has been dropped.
+                unsafe { RoUninitialize() };
+            }
+        }
+    }
+
+    // SAFETY: first thing on this thread this module owns; dropped last so WinRT objects unwind first.
+    let _mta = MtaGuard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
+
     let mut started_tx = Some(started_tx);
     let mut submit_tx: Option<Sender<Result<String, String>>> = None;
-
-    // SAFETY: first thing on this thread this module owns.
-    let _ = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) };
 
     let setup = (|| -> Result<(String, DeviceInformationCustomPairing), String> {
         let device = wait(
@@ -883,8 +900,6 @@ fn run_pairing(
     let mut cancelled = false;
 
     let outcome: Result<String, String> = loop {
-        pump();
-
         while let Ok(req) = req_rx.try_recv() {
             match req {
                 Requested::ProvidePin { args, deferral } => {
@@ -928,9 +943,13 @@ fn run_pairing(
                 Ok(PinCommand::Cancel) => {
                     cancelled = true;
                     if let Some((_, deferral)) = pending_pin.take() {
+                        // Completing the deferral without calling `Accept*` declines the
+                        // ceremony cleanly without racing `op.Cancel()` against Windows'
+                        // `DeviceAssociationService`.
                         let _ = deferral.Complete();
+                    } else {
+                        let _ = op.Cancel();
                     }
-                    let _ = op.Cancel();
                     deadline = Instant::now() + Duration::from_secs(2);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -939,8 +958,9 @@ fn run_pairing(
                         cancelled = true;
                         if let Some((_, deferral)) = pending_pin.take() {
                             let _ = deferral.Complete();
+                        } else {
+                            let _ = op.Cancel();
                         }
-                        let _ = op.Cancel();
                         deadline = Instant::now() + Duration::from_secs(2);
                     }
                     break;
@@ -976,6 +996,10 @@ fn run_pairing(
                         log::info!("winble: paired with {name}");
                         break Ok(name.clone());
                     }
+                    _ if cancelled => {
+                        log::debug!("winble: pairing {name} cancelled");
+                        break Err("pairing cancelled".into());
+                    }
                     Ok(result_status) => {
                         log::warn!("winble: pairing {name} ended with {result_status:?}");
                         break Err(format!("pairing {name}: {result_status:?}. Check the PIN on the radio's screen."));
@@ -986,6 +1010,9 @@ fn run_pairing(
             _ => {
                 if let Some((_, deferral)) = pending_pin.take() {
                     let _ = deferral.Complete();
+                }
+                if cancelled {
+                    break Err("pairing cancelled".into());
                 }
                 let code = op.ErrorCode().map(|c| c.0 as u32).unwrap_or(0);
                 break Err(format!("pairing {name}: {status:?} 0x{code:08X}"));

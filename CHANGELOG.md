@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+### Chats
+- On phones (Android, iPhone and mobile browsers), copied images and screenshots can now be attached straight from the clipboard — via **From clipboard** in the attachment menu, or by pasting directly into the message field (including Android keyboard clipboard strips and the iOS edit menu).
+
 ### Fixes
 - On the computer, in the browser and on iPhone, a chat with new messages opens at the first unread one again when **Open at first unread** is on, with the line above it (#239). Since 0.14.0 it opened at the latest message.
 

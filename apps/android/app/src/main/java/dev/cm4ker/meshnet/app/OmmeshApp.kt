@@ -12,6 +12,9 @@ import dev.cm4ker.meshnet.app.session.DraftsStore
 import dev.cm4ker.meshnet.app.session.OmmeshController
 import dev.cm4ker.meshnet.app.session.RadioSessionManager
 import dev.cm4ker.meshnet.app.text.LinkPreviewStore
+import dev.cm4ker.meshnet.app.ui.screens.ExportDocumentIoScope
+import dev.cm4ker.meshnet.app.ui.screens.PendingExportStore
+import kotlinx.coroutines.launch
 
 /**
  * Process-scoped holder for [RadioSessionManager] so active BLE/TCP/Demo radio links
@@ -36,6 +39,7 @@ class OmmeshApp : Application() {
         DraftsStore.init(this)
         LinkPreviewStore.init(this)
         MessageNotifier.syncChannels(this)
+        ExportDocumentIoScope.launch { PendingExportStore.pruneStale(cacheDir) }
         // Touch radioManager to ensure background session worker, persistent logs,
         // FollowPhoneManager, TidyRuleManager, and settings observers are initialized.
         radioManager

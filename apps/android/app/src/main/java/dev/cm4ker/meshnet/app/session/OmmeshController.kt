@@ -2559,20 +2559,25 @@ class OmmeshController(
 
     fun exportHistoryJson(onResult: (String?) -> Unit) {
         sessionHandler.post {
-            val json = requireSession().exportHistoryJson("Ommesh Android", System.currentTimeMillis())
+            val json = runCatching {
+                requireSession().exportHistoryJson("Ommesh Android", System.currentTimeMillis())
+            }.getOrNull()
             main.post { onResult(json) }
         }
     }
 
     fun exportFullBackupJson(onResult: (String?, RestorePlanSummary?) -> Unit) {
         sessionHandler.post {
-            val nowMs = System.currentTimeMillis()
-            sharedSettingsSync.syncScopes()
-            val appSettingsJson = sharedSettingsSync.engine.snapshot().toString()
-            val session = requireSession()
-            val json = session.exportFullBackupJson("Ommesh Android", appSettingsJson, nowMs)
-            val plan = json?.let { RestorePlanSummary.fromJson(session.planBackupRestoreJson(it, nowMs)) }
-            main.post { onResult(json, plan) }
+            val result = runCatching {
+                val nowMs = System.currentTimeMillis()
+                sharedSettingsSync.syncScopes()
+                val appSettingsJson = sharedSettingsSync.engine.snapshot().toString()
+                val session = requireSession()
+                val json = session.exportFullBackupJson("Ommesh Android", appSettingsJson, nowMs)
+                val plan = json?.let { RestorePlanSummary.fromJson(session.planBackupRestoreJson(it, nowMs)) }
+                json to plan
+            }.getOrElse { null to null }
+            main.post { onResult(result.first, result.second) }
         }
     }
 

@@ -417,8 +417,9 @@ fun MiniAppsScreen(
         return installed + " · " + OmmeshI18n.t("apps.pendingFrom", "peer" to last.peerName, count = pending.size, lang = lang)
     }
 
+    val openSideloadContract = remember { ActivityResultContracts.OpenDocument() }
     val sideloadLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = openSideloadContract
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {

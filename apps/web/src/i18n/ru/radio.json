@@ -397,6 +397,7 @@
   "history.heard": { "one": "{count} услышанный узел", "few": "{count} услышанных узла", "many": "{count} услышанных узлов", "other": "{count} услышанного узла" },
   "history.shareTitle": "История чатов",
   "history.downloaded": "Сохранено в «Загрузки»",
+  "history.androidSaveFailed": "Не удалось записать файл истории.",
   "history.title": "Перенести историю?",
   "history.fromOmmesh": "Файл Ommesh",
   "history.fromMeshcoreApp": "База приложения MeshCore",

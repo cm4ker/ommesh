@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -72,19 +73,36 @@ import dev.cm4ker.meshnet.app.ui.components.NewYearOverlay
 import dev.cm4ker.meshnet.app.ui.components.NewYearSchedule
 import dev.cm4ker.meshnet.app.ui.screens.AppSettings
 import dev.cm4ker.meshnet.app.ui.screens.ConnectScreen
+import dev.cm4ker.meshnet.app.ui.screens.ExportDocumentIoScope
 import dev.cm4ker.meshnet.app.ui.screens.LastRadioInfo
+import dev.cm4ker.meshnet.app.ui.screens.LocalSafDocumentExporter
 import dev.cm4ker.meshnet.app.ui.screens.NodeSubPageKind
 import dev.cm4ker.meshnet.app.ui.screens.ParityRoute
+import dev.cm4ker.meshnet.app.ui.screens.PendingExportStore
+import dev.cm4ker.meshnet.app.ui.screens.PendingSafExport
+import dev.cm4ker.meshnet.app.ui.screens.SafDocumentExporter
+import dev.cm4ker.meshnet.app.ui.screens.SafExportKind
+import dev.cm4ker.meshnet.app.ui.screens.SafExportOutcome
 import dev.cm4ker.meshnet.app.ui.screens.SettingsSubPage
 import dev.cm4ker.meshnet.app.ui.screens.UpdateReleaseInfo
+import dev.cm4ker.meshnet.app.ui.screens.VERIFIED_FULL_BACKUP_PREFIX
 import dev.cm4ker.meshnet.app.ui.screens.WorkspaceScreen
 import dev.cm4ker.meshnet.app.ui.screens.WorkspaceTab
+import dev.cm4ker.meshnet.app.ui.screens.decodePendingSafExport
+import dev.cm4ker.meshnet.app.ui.screens.deleteDocumentQuietly
+import dev.cm4ker.meshnet.app.ui.screens.encodePendingSafExport
+import dev.cm4ker.meshnet.app.ui.screens.openSafDocumentForWrite
+import dev.cm4ker.meshnet.app.ui.screens.recordKeySavedAt
+import dev.cm4ker.meshnet.app.ui.screens.writeBackupDocument
+import dev.cm4ker.meshnet.app.ui.screens.writeStagedDocument
 import dev.cm4ker.meshnet.app.ui.theme.OmmeshTheme
 import dev.cm4ker.meshnet.app.ui.theme.findOmmeshTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -144,6 +162,131 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* MessageNotifier checks runtime permission before posting */ }
+
+    private var pendingSafExport: PendingSafExport? = null
+    private val safExportBusy = MutableStateFlow<SafExportKind?>(null)
+    private val safExportOutcome = MutableStateFlow<SafExportOutcome?>(null)
+    private var safExportSeq = 0
+
+    private val createJsonDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        handleSafDocumentResult(uri)
+    }
+
+    private val safDocumentExporter = object : SafDocumentExporter {
+        override val busyKind: StateFlow<SafExportKind?> = safExportBusy
+        override val lastOutcome: StateFlow<SafExportOutcome?> = safExportOutcome
+
+        override fun launch(fileName: String, request: PendingSafExport): Boolean {
+            if (pendingSafExport != null || safExportBusy.value != null) return false
+            pendingSafExport = request
+            safExportBusy.value = request.kind
+            return runCatching {
+                createJsonDocumentLauncher.launch(fileName)
+                true
+            }.getOrElse {
+                pendingSafExport = null
+                safExportBusy.value = null
+                false
+            }
+        }
+
+        override fun consumeOutcome(seq: Int) {
+            if (safExportOutcome.value?.seq == seq) {
+                safExportOutcome.value = null
+            }
+        }
+    }
+
+    private fun handleSafDocumentResult(uri: Uri?) {
+        val req = pendingSafExport
+        pendingSafExport = null
+        val appContext = applicationContext
+        if (req == null) {
+            if (uri != null) {
+                ExportDocumentIoScope.launch {
+                    deleteDocumentQuietly(appContext.contentResolver, uri)
+                }
+            }
+            safExportBusy.value = null
+            return
+        }
+        if (uri == null) {
+            when (req.kind) {
+                SafExportKind.HISTORY -> ExportDocumentIoScope.launch {
+                    PendingExportStore.discardDisk(appContext.cacheDir, req.token)
+                }
+                SafExportKind.BACKUP, SafExportKind.KEY -> PendingExportStore.discardInMemory(req.token)
+            }
+            safExportBusy.value = null
+            return
+        }
+        safExportBusy.value = req.kind
+        ExportDocumentIoScope.launch {
+            val written = when (req.kind) {
+                SafExportKind.HISTORY -> try {
+                    val staged = PendingExportStore.stagedFile(appContext.cacheDir, req.token)
+                    staged != null && writeStagedDocument(staged) {
+                        openSafDocumentForWrite(appContext.contentResolver, uri)
+                    }
+                } finally {
+                    PendingExportStore.discardDisk(appContext.cacheDir, req.token)
+                }
+                SafExportKind.BACKUP, SafExportKind.KEY -> {
+                    val payload = PendingExportStore.takeFromMemory(req.token)
+                    payload != null && writeBackupDocument(payload) {
+                        openSafDocumentForWrite(appContext.contentResolver, uri)
+                    }
+                }
+            }
+            if (!written) {
+                deleteDocumentQuietly(appContext.contentResolver, uri)
+            }
+            withContext(Dispatchers.Main) {
+                if (written) {
+                    val now = System.currentTimeMillis()
+                    when (req.kind) {
+                        SafExportKind.HISTORY -> Unit
+                        SafExportKind.BACKUP -> req.radioKey?.let { key ->
+                            if (req.hasValidatedKey) {
+                                appContext.getSharedPreferences(AppSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putLong(VERIFIED_FULL_BACKUP_PREFIX + key.lowercase(Locale.ROOT), now)
+                                    .apply()
+                            }
+                            AppSettingsStore.setLastBackupAt(key, now)
+                        }
+                        SafExportKind.KEY -> req.radioKey?.let { key ->
+                            recordKeySavedAt(appContext, key, now)
+                        }
+                    }
+                }
+                val toastKey = when (req.kind) {
+                    SafExportKind.HISTORY -> if (written) "radio.history.downloaded" else "radio.history.androidSaveFailed"
+                    SafExportKind.BACKUP -> when {
+                        !written -> "radio.backup.androidSaveFailed"
+                        req.hasValidatedKey -> "radio.backup.downloaded"
+                        else -> "radio.backup.androidSavedWithoutKey"
+                    }
+                    SafExportKind.KEY -> if (written) "radio.key.downloaded" else "radio.backup.androidSaveFailed"
+                }
+                safExportBusy.value = null
+                safExportSeq += 1
+                val outcome = SafExportOutcome(safExportSeq, req.kind, written, toastKey)
+                safExportOutcome.value = outcome
+                // If the originating settings subpage unmounted while the file picker was open
+                // (e.g. radio disconnect or process recreation), still inform the user via Toast.
+                lifecycleScope.launch {
+                    delay(250L)
+                    if (safExportOutcome.value?.seq == outcome.seq) {
+                        safExportOutcome.value = null
+                        Toast.makeText(appContext, OmmeshI18n.t(outcome.toastKey), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
@@ -223,6 +366,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("consumed_launch_chat", consumedLaunchChat)
+        pendingSafExport?.let { outState.putString("pending_saf_export", encodePendingSafExport(it)) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -259,6 +403,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         consumedLaunchChat = savedInstanceState?.getBoolean("consumed_launch_chat") == true
+        pendingSafExport = decodePendingSafExport(savedInstanceState?.getString("pending_saf_export"))
+        safExportBusy.value = pendingSafExport?.kind
         fitBarsToTurn()
         preferFastestRefresh()
 
@@ -541,6 +687,7 @@ class MainActivity : ComponentActivity() {
             }
             val palette = remember(effectiveThemeId) { findOmmeshTheme(effectiveThemeId) }
 
+            CompositionLocalProvider(LocalSafDocumentExporter provides safDocumentExporter) {
             OmmeshTheme(
                 palette = palette,
                 textScale = appPrefs.textScale(),
@@ -1102,6 +1249,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
     }

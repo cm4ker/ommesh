@@ -3848,8 +3848,9 @@ internal fun KeySubPage(
     var fromFile by remember { mutableStateOf<ParsedPrivateKey.Found?>(null) }
     var askConfirm by remember { mutableStateOf<ParsedPrivateKey.Found?>(null) }
 
+    val openKeyContract = remember { ActivityResultContracts.OpenDocument() }
     val openDocLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        openKeyContract
     ) { uri ->
         if (uri != null) {
             val content = runCatching {

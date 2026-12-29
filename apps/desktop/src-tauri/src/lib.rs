@@ -5,6 +5,7 @@
 
 mod announce;
 mod coverage;
+mod files;
 mod frame;
 mod instance;
 mod notices;
@@ -126,6 +127,7 @@ pub fn run() {
         secrets::secret_delete,
         coverage::coverage_upload,
         coverage::coverage_fetch,
+        files::desktop_save_file,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -153,6 +155,7 @@ pub fn run() {
         secrets::secret_delete,
         coverage::coverage_upload,
         coverage::coverage_fetch,
+        files::desktop_save_file,
     ]);
 
     builder

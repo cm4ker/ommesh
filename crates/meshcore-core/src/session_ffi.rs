@@ -2566,7 +2566,9 @@ impl Session {
         let meta = inner.session.meta_snapshot();
         let input = build_write_history_input(&inner, &meta, app_name, now_ms);
         let file = write_history(&input).ok()?;
-        serde_json::to_string(&file).ok()
+        let mut json = serde_json::to_string_pretty(&file).ok()?;
+        json.push('\n');
+        Some(json)
     }
 
     /// Exports a full `ommesh-backup` v1 JSON document (private key if previously exported,
@@ -3335,6 +3337,11 @@ fn build_write_history_input(
     all_msgs.sort_by_key(|m| (m.received_at, m.timestamp));
     let messages: Vec<MessageInput> = all_msgs
         .into_iter()
+        .filter(|m| {
+            m.conversation.starts_with("ch:")
+                || m.conversation.starts_with("c:")
+                || m.conversation.starts_with("p:")
+        })
         .map(|m| MessageInput {
             id: m.id.clone(),
             conversation: m.conversation.clone(),
@@ -4628,6 +4635,8 @@ mod tests {
         };
 
         // Strictly validate exported JSON with meshcore_domain::history::read_history.
+        assert!(history_json.ends_with('\n'));
+        assert!(history_json.contains("\n  \"format\""));
         let val: serde_json::Value = serde_json::from_str(&history_json).unwrap();
         let parsed = read_history(&val).expect("exported JSON must be valid ommesh-history v1");
         assert_eq!(parsed.format, HISTORY_FORMAT);

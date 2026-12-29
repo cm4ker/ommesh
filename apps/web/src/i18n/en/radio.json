@@ -397,6 +397,7 @@
   "history.heard": { "one": "{count} node heard", "other": "{count} nodes heard" },
   "history.shareTitle": "Chat history",
   "history.downloaded": "Saved to Downloads",
+  "history.androidSaveFailed": "Could not write the history file.",
   "history.title": "Bring in this history?",
   "history.fromOmmesh": "Ommesh file",
   "history.fromMeshcoreApp": "MeshCore app database",

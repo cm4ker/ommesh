@@ -8,6 +8,7 @@
 - On phones (Android, iPhone and mobile browsers), copied images and screenshots can now be attached straight from the clipboard — via **From clipboard** in the attachment menu, or by pasting directly into the message field (including Android keyboard clipboard strips and the iOS edit menu).
 
 ### Fixes
+- Fixed saving chat history, full radio copies, and private keys leaving a 0-byte file on Android (and desktop shells): Android now keeps the file-picker launcher on the main activity, stages exports across screen changes and process restarts, streams writes off the main thread, and removes the empty placeholder if writing fails; the desktop app now writes exported files straight to Downloads from Rust instead of relying on webview `blob:` downloads.
 - Fixed Bluetooth PIN pairing timing out on Windows ("Windows gave no answer" followed by `DevicePairingResultStatus(15)` until the system service was restarted) when pairing a radio with a PIN.
 - On the computer, in the browser and on iPhone, a chat with new messages opens at the first unread one again when **Open at first unread** is on, with the line above it (#239). Since 0.14.0 it opened at the latest message.
 

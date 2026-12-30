@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ByteWriter } from "./bytes.js";
+import { ByteWriter, fromHex } from "./bytes.js";
 import { Push } from "./codes.js";
 import { decodeFrame } from "./frames.js";
 import {
@@ -12,6 +12,8 @@ import {
   McrsCap,
   McrsRole,
   McrsSub,
+  McspIngestStatus,
+  decodeMcepMcspDecryptDmReply,
   encodeSendPeerDataBody,
   formatCliAlertPreview,
   formatCliSetAlert,
@@ -191,4 +193,37 @@ test("encodes and decodes MCRS v2 peer data frames and pushes", () => {
   const push = decodeFrame(new Uint8Array([Push.Mcrs, McrsSub.PeerDataWaiting]));
   assert.equal(push.kind, "mcrsPush");
   if (push.kind === "mcrsPush") assert.equal(push.sub, McrsSub.PeerDataWaiting);
+});
+
+test("decodes MCEP 0x0B DECRYPT_DM replies with camelCase fields across WASM", () => {
+  assert.deepEqual(
+    decodeMcepMcspDecryptDmReply(new Uint8Array([McrsSub.Mcsp, 0x02, McspIngestStatus.NeedMore])),
+    { kind: "needMore" },
+  );
+  assert.deepEqual(
+    decodeMcepMcspDecryptDmReply(new Uint8Array([McrsSub.Mcsp, 0x02, McspIngestStatus.NoKey])),
+    { kind: "rejected", status: McspIngestStatus.NoKey },
+  );
+  const acceptedBytes = new ByteWriter()
+    .u8(McrsSub.Mcsp)
+    .u8(0x02)
+    .u8(McspIngestStatus.Accepted)
+    .bytes(fromHex("223344556677"))
+    .u8(2)
+    .u32(1_770_500_000)
+    .bytes(new TextEncoder().encode("Secret DM"))
+    .toBytes();
+  const decoded = decodeMcepMcspDecryptDmReply(acceptedBytes);
+  assert.deepEqual(decoded, {
+    kind: "accepted",
+    senderPrefix: "223344556677",
+    txtType: 2,
+    timestamp: 1_770_500_000,
+    text: "Secret DM",
+  });
+  assert.equal(decoded?.kind, "accepted");
+  if (decoded?.kind === "accepted") {
+    assert.deepEqual(fromHex(decoded.senderPrefix), new Uint8Array([0x22, 0x33, 0x44, 0x55, 0x66, 0x77]));
+  }
+  assert.equal(decodeMcepMcspDecryptDmReply(new Uint8Array([McrsSub.Mcsp, 0x02, McspIngestStatus.Accepted, 1, 2])), null);
 });

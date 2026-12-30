@@ -548,7 +548,7 @@ pub fn encode_mcep_mcsp_decrypt_dm_chunks(raw_dm: &[u8]) -> Result<Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum McepMcspDecryptDmReply {
     NeedMore,
     Accepted {
@@ -786,5 +786,32 @@ mod tests {
         assert!(dec.truncated && dec.has_more);
         assert_eq!(dec.head_seq, 50);
         assert_eq!(dec.hashes5, vec!["deadbeef01".to_string()]);
+
+        assert_eq!(
+            decode_mcep_mcsp_decrypt_dm_reply(&[MCEP_SUB_MCSP, MCEP_MCSP_OP_DECRYPT_DM, MCEP_MCSP_DECRYPT_NEED_MORE]),
+            Some(McepMcspDecryptDmReply::NeedMore)
+        );
+        assert_eq!(
+            decode_mcep_mcsp_decrypt_dm_reply(&[MCEP_SUB_MCSP, MCEP_MCSP_OP_DECRYPT_DM, MCSP_INGEST_NO_KEY]),
+            Some(McepMcspDecryptDmReply::Rejected { status: MCSP_INGEST_NO_KEY })
+        );
+        let mut dm_reply = vec![
+            MCEP_SUB_MCSP,
+            MCEP_MCSP_OP_DECRYPT_DM,
+            MCSP_INGEST_ACCEPTED,
+            0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+            0x00,
+        ];
+        dm_reply.extend_from_slice(&1770500000u32.to_le_bytes());
+        dm_reply.extend_from_slice(b"hello");
+        assert_eq!(
+            decode_mcep_mcsp_decrypt_dm_reply(&dm_reply),
+            Some(McepMcspDecryptDmReply::Accepted {
+                sender_prefix: "223344556677".to_string(),
+                txt_type: 0,
+                timestamp: 1770500000,
+                text: "hello".to_string(),
+            })
+        );
     }
 }

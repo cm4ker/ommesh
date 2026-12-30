@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fromHex, toHex } from "./protocol/bytes.js";
+import { ByteWriter, fromHex, toHex } from "./protocol/bytes.js";
 import { channelHash, groupTextPayload } from "./protocol/group.js";
 import {
+  McrsSub,
   McspFlag,
   McspIngestStatus,
   McspPayloadType,
   McspStatus,
+  decodeMcepMcspDecryptDmReply,
   mcspPktHash5Hex,
   type McepMcspDecryptDmReply,
   type McepMcspLiveHashesReply,
@@ -132,15 +134,28 @@ function makeFakeHost(opts: {
     },
     mcspDecryptDm: async (rawDm): Promise<McepMcspDecryptDmReply> => {
       const found = dmMap.get(toHex(rawDm));
-      if (!found) return { kind: "rejected", status: McspIngestStatus.NoKey };
-      return { kind: "accepted", senderPrefix: found.senderPrefix, txtType: 0, timestamp: found.ts, text: found.text };
+      const wire = found
+        ? new ByteWriter()
+            .u8(McrsSub.Mcsp)
+            .u8(0x02)
+            .u8(McspIngestStatus.Accepted)
+            .bytes(fromHex(found.senderPrefix))
+            .u8(0)
+            .u32(found.ts)
+            .bytes(new TextEncoder().encode(found.text))
+            .toBytes()
+        : new Uint8Array([McrsSub.Mcsp, 0x02, McspIngestStatus.NoKey]);
+      const parsed = decodeMcepMcspDecryptDmReply(wire);
+      if (!parsed) throw new Error("mcspDecryptDm: malformed test reply");
+      return parsed;
     },
     ingestArchivedChannelMessage: async (channelIndex, timestamp, _txtType, text) => {
       ingestedChannel.push({ channelIndex, ts: timestamp, text });
       return true;
     },
     ingestArchivedDirectMessage: async (senderPrefix, _txtType, timestamp, text) => {
-      ingestedDm.push({ senderPrefix, ts: timestamp, text });
+      // Exercise fromHex just like MeshSession.ingestArchivedDirectMessage does.
+      ingestedDm.push({ senderPrefix: toHex(fromHex(senderPrefix)), ts: timestamp, text });
       return true;
     },
     mcspSendReq: async (_peerPub32, _useAnon, _forceFlood, mcspPlain): Promise<McepMcspSendReply> => {
